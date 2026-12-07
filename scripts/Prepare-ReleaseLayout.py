@@ -1,0 +1,148 @@
+import argparse
+import csv
+import hashlib
+import io
+import subprocess
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+
+SERVER_SHA = "1b610aae035b66d4fd974eb6ad9ab61a115a0829e71b749e587f6d406a88648d"
+SOURCE_SET_SHA = "d018a38b1bde885cdc3d28b1af3c35ee9c663618df161cd9a428e54a852a48b2"
+APPLICATION_SHA = "bad882c71b316506f578a6956eab86962ac0b7064f4485467f238885c2e59677"
+APPLICATION_NAME = "bsl-language-server-1.0.7-exec.jar"
+LAYOUT_NAME = "bsl-language-server-1.0.7-preview.1-spring-layout.zip"
+XMLPULL_SOURCE = "sources/xmlpull-1.2.0-source.zip"
+XMLPULL_OLD = "xmlpull-1.1.3.1.jar"
+XMLPULL_NEW = "xmlpull-1.2.0.jar"
+ENGLISH_JAR = "language-en-6.8.jar"
+ENGLISH_MODEL = "org/languagetool/resource/en/spelling_correction_model.bin"
+MANIFEST = "META-INF/MANIFEST.MF"
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require_sha256(path, expected):
+    if sha256(path) != expected.casefold():
+        raise ValueError(f"SHA-256 differs for {path.name}")
+
+
+def update_manifest(data):
+    lines = data.replace(b"\r\n ", b"").split(b"\r\n")
+    matches = [line for line in lines if line.startswith(b"Class-Path:")]
+    old_library = f"lib/{XMLPULL_OLD}".encode("ascii")
+    new_library = f"lib/{XMLPULL_NEW}".encode("ascii")
+    if len(matches) != 1 or matches[0].count(old_library) != 1:
+        raise ValueError("Expected one class path entry for the original XMLPull JAR")
+    line = matches[0].replace(old_library, new_library)
+    folded = [line[:70]]
+    folded.extend(b" " + line[i:i + 69] for i in range(70, len(line), 69))
+    lines[lines.index(matches[0])] = b"\r\n".join(folded)
+    return b"\r\n".join(lines)
+
+
+def build_xmlpull(source_set, stage, jdk):
+    source_root = stage / "xmlpull-source"
+    with ZipFile(io.BytesIO(source_set.read(XMLPULL_SOURCE))) as archive:
+        archive.extractall(source_root)
+    module = source_root / "xmlpull-1.2.0" / "xmlpull"
+    sources = sorted((module / "src" / "main" / "java").rglob("*.java"))
+    if not sources:
+        raise ValueError("No Java source files in the XMLPull module")
+    classes = stage / "xmlpull-classes"
+    licenses = classes / "META-INF"
+    licenses.mkdir(parents=True)
+    subprocess.run(
+        [jdk / "javac.exe", "--release", "9", "-encoding", "UTF-8", "-d", classes, *sources],
+        check=True,
+    )
+    (licenses / "LICENSE.txt").write_bytes((module / "LICENSE.txt").read_bytes())
+    manifest = stage / "xmlpull-manifest.mf"
+    manifest.write_bytes(
+        b"Manifest-Version: 1.0\r\nImplementation-Version: 1.2.0\r\n"
+        b"Implementation-Title: XMLPull API\r\n\r\n"
+    )
+    jar = stage / XMLPULL_NEW
+    subprocess.run(
+        [jdk / "jar.exe", "--create", "--file", jar, "--manifest", manifest,
+         "--date=2019-12-11T00:00:00Z", "-C", classes, "."],
+        check=True,
+    )
+    return jar
+
+
+def prepare(server, source, jdk, output):
+    if output.exists():
+        raise FileExistsError(output)
+    require_sha256(server, SERVER_SHA)
+    require_sha256(source, SOURCE_SET_SHA)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="bsl-layout-", dir=output.parent) as temporary:
+        stage = Path(temporary)
+        spring = stage / "spring"
+        subprocess.run(
+            [jdk / "java.exe", "-Djarmode=tools", "-jar", server,
+             "extract", "--destination", spring],
+            check=True,
+        )
+        with ZipFile(source) as source_set:
+            rows = list(csv.DictReader(io.StringIO(source_set.read("LIBRARIES.csv").decode("utf-8-sig"))))
+            catalog = {row["JAR"]: row["SHA256"] for row in rows}
+            xmlpull = build_xmlpull(source_set, stage, jdk)
+
+        application = stage / APPLICATION_NAME
+        with ZipFile(spring / server.name) as original, ZipFile(application, "w") as patched:
+            for entry in original.infolist():
+                data = original.read(entry)
+                patched.writestr(entry, update_manifest(data) if entry.filename == MANIFEST else data)
+        require_sha256(application, APPLICATION_SHA)
+
+        libraries = {path.name: path for path in (spring / "lib").glob("*.jar")}
+        if XMLPULL_OLD not in libraries or XMLPULL_NEW in libraries:
+            raise ValueError("Unexpected XMLPull version in the extracted Spring Boot layout")
+        del libraries[XMLPULL_OLD]
+        libraries[XMLPULL_NEW] = xmlpull
+        if len(rows) != 203 or len(catalog) != len(rows) or libraries.keys() != catalog.keys():
+            raise ValueError("Extracted library names do not match the release catalog")
+        english = stage / ENGLISH_JAR
+        with ZipFile(libraries[ENGLISH_JAR]) as original, ZipFile(english, "w") as patched:
+            if original.namelist().count(ENGLISH_MODEL) != 1:
+                raise ValueError("Expected one LanguageTool ranking model in the original JAR")
+            for entry in original.infolist():
+                if entry.filename != ENGLISH_MODEL:
+                    patched.writestr(entry, original.read(entry))
+        libraries[ENGLISH_JAR] = english
+        for name, path in libraries.items():
+            require_sha256(path, catalog[name])
+
+        package = stage / LAYOUT_NAME
+        with ZipFile(package, "w") as archive:
+            entries = [(APPLICATION_NAME, application)]
+            entries.extend((f"lib/{name}", libraries[name]) for name in sorted(libraries))
+            for name, path in entries:
+                archive.writestr(ZipInfo(name), path.read_bytes(), ZIP_DEFLATED, compresslevel=1)
+        package.rename(output)
+    return len(libraries)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Prepare the BSL Live Review Spring Boot layout.")
+    parser.add_argument("--server-jar", type=Path, required=True)
+    parser.add_argument("--source-set", type=Path, required=True)
+    parser.add_argument("--jdk-bin", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        count = prepare(args.server_jar.resolve(), args.source_set.resolve(), args.jdk_bin.resolve(),
+                        args.output.resolve())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+    print(f"Verified {count} libraries. Wrote {args.output}.")
+
+
+if __name__ == "__main__":
+    main()
