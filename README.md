@@ -2,6 +2,8 @@
 
 **Проверка кода по стандартам разработки 1С прямо в открытом модуле Конфигуратора.**
 
+**Предварительный выпуск v0.1.0-alpha.26** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.26/BslLiveReview-0.1.0-alpha.26-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.26/BslLiveReview-0.1.0-alpha.26-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.26)
+
 Откройте модуль и пишите код как обычно. Утилита подчёркивает замечания волнами, например слишком длинную строку или опечатку. Наведите указатель на волну, чтобы прочитать замечание и пояснение к правилу.
 
 ![Конфигуратор 1С с подсветкой замечаний в тестовом модуле](docs/images/designer-diagnostics.jpg)
@@ -10,7 +12,7 @@
 
 ## Как начать
 
-1. В разделе **Releases** откройте предварительный выпуск `v0.1.0-alpha.26`. Установите MSI и выберите **BSL Live Review** в меню «Пуск» или распакуйте Portable ZIP и запустите `BslLiveReview.exe`.
+1. Скачайте один из пакетов по ссылке выше. Установите MSI и выберите **BSL Live Review** в меню «Пуск» или распакуйте Portable ZIP и запустите `BslLiveReview.exe`.
 2. Откройте нужный модуль в Конфигураторе. Утилита подключится к активному окну и покажет волны после проверки.
 3. Чтобы увидеть весь список и перейти к нужной строке, откройте **«Помощник по модулю»** из меню значка утилиты рядом с часами.
 
