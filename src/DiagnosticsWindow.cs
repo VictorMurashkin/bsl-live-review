@@ -163,7 +163,8 @@ sealed class DiagnosticsWindow : Form
         var signature = new Button { Text = "Параметры вызова (Ctrl+Shift+A)", AutoSize = true };
         var format = new Button { Text = "Форматировать выделение… (Alt+F)", AutoSize = true };
         var formatModule = new Button { Text = "Форматировать модуль…", AutoSize = true };
-        codeActions.Controls.AddRange(new Control[] { inspect, goDefinition, signature, format, formatModule });
+        var parameters = new Button { Text = "Добавить параметры запроса…", AutoSize = true };
+        codeActions.Controls.AddRange(new Control[] { inspect, goDefinition, signature, format, formatModule, parameters });
         toolsTab.Controls.Add(symbolHelp);
         toolsTab.Controls.Add(codeActions);
         toolsTab.Controls.Add(commandStatus);
@@ -221,6 +222,16 @@ sealed class DiagnosticsWindow : Form
         resetRemarks.Click += (sender, args) => { if (RemarkBaselineReset != null) RemarkBaselineReset(); };
         inspect.Click += async (sender, args) => await RunCommand(commandStatus, Inspect);
         format.Click += async (sender, args) => await FormatSelected();
+        parameters.Click += async (sender, args) => await RunCommand(commandStatus, async editor =>
+        {
+            var selection = editor.CaptureSelection();
+            var option = await Task.Run(() => QueryParameters.Suggest(selection));
+            if (IsDisposed) return;
+            if (option == null) { commandStatus.Text = "Нет недостающих параметров запроса."; return; }
+            editor.ValidateSelection(selection);
+            await PreviewChanges(editor, selection.Revision, selection.Source, new[] { option }, null,
+                commandStatus, "Не удалось подготовить параметры запроса.");
+        });
         formatModule.Click += async (sender, args) => await RunCommand(commandStatus, editor => Format(editor, null, true));
         signature.Click += async (sender, args) => await ShowSignature();
         goDefinition.Click += async (sender, args) => await RunCommand(commandStatus, editor =>

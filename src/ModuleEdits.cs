@@ -130,7 +130,7 @@ static class ModuleText
 
     // Match every non-whitespace character, including unknown syntax. Compare the
     // whole document so that edits starting inside a token retain lexical context.
-    static readonly Regex FormattingTokens = new Regex(
+    internal static readonly Regex FormattingTokens = new Regex(
         @"//[^\r\n]*|""(?:""""|[^""])*(?:""|\z)|'(?:[^'])*(?:'|\z)|" +
         @"[\p{L}_][\p{L}\p{M}\p{Nd}_]*|\d+(?:\.\d+)?|<>|<=|>=|\S",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);

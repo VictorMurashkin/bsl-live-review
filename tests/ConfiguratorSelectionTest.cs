@@ -17,6 +17,7 @@ static class ConfiguratorSelectionTest
     [STAThread]
     static void Main()
     {
+        VerifyQueryParameters();
         var first = new ConfiguratorWindow(11, new IntPtr(101), @"C:\1cv8\8.3.27\bin", "8.3.27");
         var second = new ConfiguratorWindow(22, new IntPtr(102), @"C:\1cv8\8.5.1\bin", "8.5.1");
         Expect(!ConfiguratorWindow.ShouldAttach(null, null), "Wait for an active Configurator");
@@ -302,6 +303,39 @@ static class ConfiguratorSelectionTest
         }
         finally { File.Delete(fontPath); }
         Console.WriteLine("Configurator window and module selection checks passed.");
+    }
+
+    static ModuleEditOption Suggest(string text, string needle)
+    {
+        var point = ModuleText.PositionAt(ModuleText.LineOffsets(text), text.IndexOf(needle, StringComparison.Ordinal));
+        return QueryParameters.Suggest(new ModuleSelection(1, text, new Span { start = point, end = point }));
+    }
+
+    static void VerifyQueryParameters()
+    {
+        const string source = "// Тест 😀\r\n\tВыборка = Новый Запрос;\r\n" +
+            "\tВыборка.Текст = \"ВЫБРАТЬ &Дата, &дата, \"\"&Строка\"\", // &Комментарий\r\n" +
+            "\t| &Склад, &Регион_2\"; // хвост\r\n" +
+            "\tВыборка.УстановитьПараметр(\"СКЛАД\", Склад);\r\n" +
+            "\tДругой.УстановитьПараметр(\"Дата\", Сегодня);";
+        var option = Suggest(source, "&Склад");
+        var change = ModuleChange.Create(source, option.Edits);
+        Expect(change.Start == change.End && change.Start == source.IndexOf("\r\n\tВыборка.Установить", StringComparison.Ordinal),
+            "insert after trailing comment");
+        Expect(change.After == "\r\n\tВыборка.УстановитьПараметр(\"Дата\", Дата);" +
+            "\r\n\tВыборка.УстановитьПараметр(\"Регион_2\", Регион_2);", "only missing parameters in query order");
+        Expect(Suggest(source.Insert(change.Start, change.After), "&Склад") == null, "repeat adds nothing");
+        const string english = "Q.Text = \"SELECT &Start\";\nQ = New Query;\nQ.Text = \"SELECT &Finish\";";
+        Expect(Suggest(english, "&Finish").Edits[0].newText == "\nQ.SetParameter(\"Finish\", Finish);", "second English query");
+        Expect(Suggest("Q.SetParameter(\"X\", 1);\nQ.Text = \"SELECT &x\";", "SELECT") == null, "preceding setter");
+        foreach (string code in new[] { "Q.Text = \"SELECT &x\" + Extra;", "// Q.Text = \"SELECT &x\";",
+            "Q.Text = \"SELECT &x\";\nQ.SetParameter(Name, 1);", "Q.Text = \"SELECT &x\";\nQ.Text = Extra;" })
+        {
+            bool rejected = false;
+            try { Suggest(code, "SELECT"); }
+            catch (InvalidOperationException) { rejected = true; }
+            Expect(rejected, "ambiguous query must not change code");
+        }
     }
 
     static void Expect(bool condition, string scenario)

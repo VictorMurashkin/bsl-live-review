@@ -18,7 +18,7 @@
     <PathMap>$(MSBuildProjectDirectory)=/_/src</PathMap>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="AnalysisSchedule.cs;LivePreview.cs;ViewportNavigation.cs;TypoDisplaySpan.cs;ConfiguratorSelection.cs;DiagnosticsWindow.cs;BslPreviewColoring.cs;PreviewFonts.cs;BslLanguageClient.cs;PreviewLaunch.cs;JavaRuntime.cs;ModuleEdits.cs;RemarkBaseline.cs;DiagnosticSettings.cs;DiagnosticSettingsDialog.cs" />
+    <Compile Include="AnalysisSchedule.cs;LivePreview.cs;ViewportNavigation.cs;TypoDisplaySpan.cs;ConfiguratorSelection.cs;DiagnosticsWindow.cs;BslPreviewColoring.cs;PreviewFonts.cs;BslLanguageClient.cs;PreviewLaunch.cs;JavaRuntime.cs;ModuleEdits.cs;QueryParameters.cs;RemarkBaseline.cs;DiagnosticSettings.cs;DiagnosticSettingsDialog.cs" />
     <EmbeddedResource Include="DiagnosticRules.json" LogicalName="DiagnosticRules.json" />
     <EmbeddedResource Include="BslLiveReview.ico" LogicalName="BslLiveReview.ico" />
     <Reference Include="System.Drawing;System.Windows.Forms;System.Web.Extensions;UIAutomationClient;UIAutomationTypes;WindowsBase" />

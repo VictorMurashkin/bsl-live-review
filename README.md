@@ -2,7 +2,7 @@
 
 **Проверка кода по стандартам разработки 1С прямо в открытом модуле Конфигуратора.**
 
-**Предварительный выпуск v0.1.0-alpha.29** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.29/BslLiveReview-0.1.0-alpha.29-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.29/BslLiveReview-0.1.0-alpha.29-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.29)
+**Предварительный выпуск v0.1.0-alpha.30** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.30/BslLiveReview-0.1.0-alpha.30-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.30/BslLiveReview-0.1.0-alpha.30-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.30)
 
 Откройте модуль и пишите код как обычно. Утилита подчёркивает замечания волнами, например слишком длинную строку или опечатку. Наведите указатель на волну, чтобы прочитать замечание и пояснение к правилу. Чтобы видеть сообщения прямо рядом со строками, включите **«Замечания справа от кода»** в меню значка рядом с часами.
 
@@ -15,6 +15,8 @@
 1. Скачайте один из пакетов по ссылке выше. Установите MSI и выберите **BSL Live Review** в меню «Пуск» или распакуйте Portable ZIP и запустите `BslLiveReview.exe`.
 2. Откройте нужный модуль в Конфигураторе. Утилита подключится к активному окну и покажет волны после проверки.
 3. Чтобы увидеть весь список и перейти к нужной строке, откройте **«Помощник по модулю»** из меню значка утилиты рядом с часами.
+
+На вкладке **«Код»** помощник предлагает [добавить недостающие параметры запроса](docs/USER-GUIDE.md#как-добавить-параметры-запроса). Перед вставкой вы увидите предложенные строки.
 
 В помощнике можно также открыть структуру модуля, посмотреть параметры вызова и отформатировать код с предпросмотром изменений. Правила и их параметры задаются через **«Настройка замечаний…»** в меню значка.
 
