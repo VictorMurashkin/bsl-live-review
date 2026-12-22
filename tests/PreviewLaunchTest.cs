@@ -13,6 +13,16 @@ static class PreviewLaunchTest
             File.WriteAllText(explicitJava, "");
             Check(PreviewLaunch.ResolveJava(explicitJava, root) == explicitJava, "explicit developer override");
             VerifyJava25(root);
+            var clip = new System.Drawing.Rectangle(0, 0, 400, 100);
+            var mark = new System.Drawing.Rectangle(20, 10, 50, 20);
+            var last = new System.Drawing.Rectangle(110, 10, 10, 20);
+            Check(LivePreview.InlineArea(last, mark, clip, 12).Left == 132, "gap after code");
+            last.X = 310;
+            Check(LivePreview.InlineArea(last, mark, clip, 12).IsEmpty, "narrow editor");
+            last.X = 110;
+            last.Y = 30;
+            Check(LivePreview.InlineArea(last, mark, clip, 12).IsEmpty, "different row");
+            Check(LivePreview.InlinePriority(1) < LivePreview.InlinePriority("Warning"), "severity order");
             Console.WriteLine("Java discovery passed.");
             return 0;
         }

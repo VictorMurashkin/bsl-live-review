@@ -101,6 +101,8 @@ sealed class PreviewSession : ApplicationContext
     readonly Control dispatcher = new Control();
     readonly Timer requests = new Timer { Interval = 350 };
     bool diagnosticsShown;
+    bool inlineRemarks;
+    static readonly string InlinePath = Path.Combine(Path.GetDirectoryName(DiagnosticSettings.SettingsPath), "inline-remarks.txt");
     PreviewFonts fonts = PreviewFonts.Load(PreviewFonts.SettingsPath);
     FontSettingsDialog fontSettings;
     DiagnosticSettingsDialog diagnosticSettingsDialog;
@@ -134,7 +136,21 @@ sealed class PreviewSession : ApplicationContext
         using (var iconStream = typeof(PreviewSession).Assembly.GetManifestResourceStream("BslLiveReview.ico"))
             appIcon = new Icon(iconStream, SystemInformation.SmallIconSize);
         dispatcher.CreateControl();
-        tray = new PreviewTray(appIcon, PostToSession, Retry, ToggleDiagnostics, ShowFontSettings,
+        try { inlineRemarks = File.Exists(InlinePath) && File.ReadAllText(InlinePath).Trim() == "1"; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        tray = new PreviewTray(appIcon, PostToSession, Retry, ToggleDiagnostics, inlineRemarks, enabled =>
+        {
+            inlineRemarks = enabled;
+            if (preview != null) preview.InlineRemarks = enabled;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(InlinePath));
+                File.WriteAllText(InlinePath, enabled ? "1" : "0");
+            }
+            catch (IOException e) { LivePreview.Log(e.Message); }
+            catch (UnauthorizedAccessException e) { LivePreview.Log(e.Message); }
+        }, ShowFontSettings,
             configuration == null ? (Action)ShowDiagnosticSettings : null, ExitThread);
     }
 
@@ -438,6 +454,7 @@ sealed class PreviewSession : ApplicationContext
         ClosePreview();
         current = target;
         preview = next;
+        preview.InlineRemarks = inlineRemarks;
         preview.FormClosed += PreviewClosed;
         preview.PopupVisibilityChanged += UpdateDiagnostics;
         preview.OutlineChanged += UpdateDiagnostics;
@@ -512,7 +529,7 @@ sealed class PreviewTray : IDisposable
     bool previousDiagnosticsShown;
 
     internal PreviewTray(Icon appIcon, Action<Action> postToSession, Action retry, Action diagnostics,
-        Action showFonts, Action showDiagnosticSettings, Action exit)
+        bool inlineRemarks, Action<bool> toggleInline, Action showFonts, Action showDiagnosticSettings, Action exit)
     {
         var ready = new TaskCompletionSource<Control>();
         var trayIcon = (Icon)appIcon.Clone();
@@ -531,6 +548,13 @@ sealed class PreviewTray : IDisposable
                     menu.Items.Add(status);
                     menu.Items.Add(retryItem);
                     menu.Items.Add(diagnosticsItem);
+                    var inline = new ToolStripMenuItem("Замечания справа от кода") { CheckOnClick = true, Checked = inlineRemarks };
+                    inline.Click += (sender, args) =>
+                    {
+                        bool enabled = inline.Checked;
+                        postToSession(() => toggleInline(enabled));
+                    };
+                    menu.Items.Add(inline);
                     retryItem.Click += (sender, args) => postToSession(retry);
                     diagnosticsItem.Click += (sender, args) => postToSession(diagnostics);
                     menu.Items.Add("Настройка шрифтов…", null, (sender, args) => postToSession(showFonts));

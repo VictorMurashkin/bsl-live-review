@@ -116,9 +116,38 @@ sealed class LivePreview : Form
     long pendingEpoch = -1;
     long renderedEpoch = -1;
 
+    internal bool InlineRemarks;
+    readonly Dictionary<int, Rectangle> lineEnds = new Dictionary<int, Rectangle>();
+    Rectangle lineClip;
+    int paintedLabels;
+
+    internal static int InlinePriority(object severity)
+    {
+        switch (Convert.ToString(severity))
+        {
+            case "1": case "Error": return 1;
+            case "2": case "Warning": return 2;
+            case "3": case "Information": return 3;
+            default: return 4;
+        }
+    }
+
+    internal static Rectangle InlineArea(Rectangle lineEnd, Rectangle mark, Rectangle clip, int unit)
+    {
+        if (lineEnd.Width <= 0 || lineEnd.Right < mark.Right || lineEnd.Top < clip.Top ||
+            lineEnd.Bottom > clip.Bottom || !lineEnd.IntersectsWith(new Rectangle(lineEnd.X, mark.Y, lineEnd.Width, mark.Height)))
+            return Rectangle.Empty;
+        int left = lineEnd.Right + unit;
+        int right = clip.Right - 2 * unit;
+        return right - left < 8 * unit ? Rectangle.Empty :
+            Rectangle.FromLTRB(left, lineEnd.Top, right, lineEnd.Bottom);
+    }
+
     sealed class Marker
     {
         public Diagnostic Diagnostic;
+        public int Start;
+        public Rectangle Label;
         public Rectangle Bounds;
     }
 
@@ -1107,6 +1136,7 @@ sealed class LivePreview : Form
         {
             markerRanges.Clear();
             viewportOffsets.Clear();
+            lineEnds.Clear();
             if (rangeRevision != revision) frameLines = ModuleText.LineOffsets(snapshot);
             rangeProvider = provider;
             rangeEpoch = epoch;
@@ -1145,7 +1175,32 @@ sealed class LivePreview : Form
                     continue;
                 candidates++;
                 foreach (var box in EditorBoxes(read, document, clip, span.Start, span.End))
-                    next.Add(new Marker { Diagnostic = diagnostic, Bounds = box });
+                    next.Add(new Marker { Diagnostic = diagnostic, Bounds = box, Start = span.Start });
+            }
+        }
+
+        if (InlineRemarks)
+        {
+            if (lineClip != clip) { lineEnds.Clear(); lineClip = clip; }
+            int unit = Math.Max(12, DeviceDpi / 7);
+            foreach (var row in next.GroupBy(m => m.Bounds.Top))
+            {
+                var mark = row.Where(m => !string.IsNullOrWhiteSpace(m.Diagnostic.message))
+                    .OrderBy(m => InlinePriority(m.Diagnostic.severity)).ThenBy(m => m.Bounds.Left).FirstOrDefault();
+                if (mark == null) continue;
+                int end = snapshot.IndexOf('\n', mark.Start);
+                if (end < 0) end = snapshot.Length;
+                if (end > 0 && snapshot[end - 1] == '\r') end--;
+                if (end <= mark.Start || char.IsSurrogate(snapshot[end - 1])) continue;
+                Rectangle last;
+                if (!lineEnds.TryGetValue(end, out last))
+                {
+                    last = EditorBoxes(read, document, clip, end - 1, end).FirstOrDefault();
+                    if (last.IsEmpty || last.Right + 11 * unit > clip.Right ||
+                        !IsEditorAt(editor, clip.Right - 2 * unit - 1, last.Top + last.Height / 2, read)) continue;
+                    lineEnds[end] = last;
+                }
+                mark.Label = InlineArea(last, mark.Bounds, clip, unit);
             }
         }
 
@@ -1167,7 +1222,7 @@ sealed class LivePreview : Form
             .GroupBy(item => item.Diagnostic).Select(group => group.First()).ToArray();
         if (!paintGate.IsCurrent(epoch)) return;
         navigation.SetEditorClickArea(new EditorClickArea(surface, DeviceDpi, epoch));
-        var key = epoch + "|" + revision + "|" + clip + "|" + string.Join(";", next.Select(item => item.Bounds + item.Diagnostic.code))
+        var key = epoch + "|" + revision + "|" + clip + "|" + string.Join(";", next.Select(item => item.Bounds + item.Diagnostic.code + item.Label))
             + "|" + string.Join(";", underCursor.Select(item => next.IndexOf(item))) + "|" + string.Join(";", nextOccurrences);
         if (frame == key) return;
         frame = key;
@@ -1182,7 +1237,7 @@ sealed class LivePreview : Form
         PlaceAboveDesigner();
         Invalidate();
         Log("frame r" + revision + " marks=" + markers.Count + " hover=" + hovered.Length
-            + " candidates=" + candidates + " layoutMs=" + (clock.ElapsedMilliseconds - layoutStart)
+            + " labels=" + next.Count(m => !m.Label.IsEmpty) + " candidates=" + candidates + " layoutMs=" + (clock.ElapsedMilliseconds - layoutStart)
             + " viewport=" + epoch + " occurrences=" + occurrenceBoxes.Length);
     }
 
@@ -1228,7 +1283,7 @@ sealed class LivePreview : Form
         if (paintedRevision == revision || markers.Count == 0) return;
 
         paintedRevision = revision;
-        Log("first paint r" + revision + " marks=" + markers.Count);
+        Log("first paint r" + revision + " marks=" + markers.Count + " labels=" + paintedLabels);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1241,6 +1296,7 @@ sealed class LivePreview : Form
                 foreach (var box in occurrenceBoxes)
                     e.Graphics.DrawRectangle(pen, box.Left - Left, box.Top - Top, box.Width - 1, box.Height - 1);
         }
+        paintedLabels = 0;
         foreach (var mark in markers)
         {
             var rect = mark.Bounds;
@@ -1248,6 +1304,24 @@ sealed class LivePreview : Form
             string severity = Convert.ToString(mark.Diagnostic.severity);
             var color = severity == "1" || severity == "Error" ? Color.Crimson
                 : severity == "2" || severity == "Warning" ? Color.DarkOrange : Color.SteelBlue;
+            var label = mark.Label;
+            if (!label.IsEmpty)
+            {
+                label.Offset(-Left, -Top);
+                var flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+                string text = mark.Diagnostic.message.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+                var size = TextRenderer.MeasureText(e.Graphics, text, Font, Size.Empty, flags);
+                if (size.Height <= label.Height)
+                {
+                    paintedLabels++;
+                    label.Width = Math.Min(label.Width, size.Width + 8);
+                    e.Graphics.FillRectangle(Brushes.AliceBlue, label);
+                    label.Inflate(-3, 0);
+                    TextRenderer.DrawText(e.Graphics, text, Font, label,
+                        InlinePriority(mark.Diagnostic.severity) == 1 ? Color.Firebrick : Color.DarkSlateGray, flags);
+                }
+            }
             using (var pen = new Pen(color, 1.5f))
             {
                 var points = Enumerable.Range(0, rect.Width).Select(x =>
