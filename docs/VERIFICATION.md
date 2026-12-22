@@ -2,6 +2,10 @@
 
 Команды выполняйте из корня репозитория в PowerShell 7 на Windows x64. Для сборки нужны .NET SDK и .NET Framework 4.8. Ключ `-Probes` использует компилятор .NET Framework. Для проверки связи с [BSL LS](https://github.com/1c-syntax/bsl-language-server) нужны Java 25 x64 и каталог `bin` установленной 1С. Сценарии с открытым редактором выполняйте в отдельной тестовой базе.
 
+## Проверка публикации и очистки
+
+Запустите `pwsh -NoProfile -File .\tests\Test-ReleaseCleanup.ps1`. Тест создаёт временные комплекты и имитирует ответы GitHub без публикации. Он проверяет порядок действий, отказ при черновике или неверном хеше, сохранение текущего и более нового комплектов, каталога с посторонним файлом и повторный запуск. [Порядок выпуска](BUILD.md#публикация-и-очистка).
+
 ## Автоматические проверки
 
 При изменении LSP сначала проверьте анализ виртуального документа и смену ревизий, затем повторите сценарий в открытом Конфигураторе.
@@ -32,7 +36,8 @@ git status --short
 
 ~~~powershell
 $version = (Get-Content -LiteralPath .\VERSION -Raw).Trim()
-.\tests\Test-Msi.ps1 -MsiPath ".\runtime\packages\BslLiveReview-$version-windows-x64.msi" -PlatformBin 'C:\Program Files\1cv8\8.5.4.2072\bin'
+$out = ".\runtime\release-alpha" + ($version.Split('.')[-1])
+.\tests\Test-Msi.ps1 -MsiPath "$out\BslLiveReview-$version-windows-x64.msi" -PlatformBin 'C:\Program Files\1cv8\8.5.4.2072\bin'
 ~~~
 
 Команда сверяет SHA-256 MSI, административно распаковывает его и проверяет комплектность. Затем собирает тестовый клиент и запускает `Test-DirectLsp.ps1` для проверки библиотек по `LIBRARIES.csv`, двух снимков и русского и английского профилей. По умолчанию используется комплектная Java. Явный `-JavaPath` позволяет повторить проверку с внешней Java. Распаковка и журналы сохраняются в отдельном каталоге под `runtime` или `-OutputDirectory`.
@@ -130,7 +135,8 @@ $version = (Get-Content -LiteralPath .\VERSION -Raw).Trim()
 
 ~~~powershell
 $version = (Get-Content -LiteralPath .\VERSION -Raw).Trim()
-.\scripts\Package-Portable.ps1 -MsiPath ".\runtime\packages\BslLiveReview-$version-windows-x64.msi"
+$out = ".\runtime\release-alpha" + ($version.Split('.')[-1])
+.\scripts\Package-Portable.ps1 -MsiPath "$out\BslLiveReview-$version-windows-x64.msi"
 ~~~
 
 Скрипт распакует MSI административной распаковкой и положит ZIP с SHA-256 рядом с ним. Сверьте EXE, JVM, библиотеки и пояснения с распакованным MSI. В ZIP должны входить инструкция portable и лицензионные материалы.

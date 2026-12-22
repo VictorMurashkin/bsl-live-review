@@ -27,14 +27,37 @@
 - `OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.zip` доступен на странице [Temurin 25.0.5.1+2](https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1%2B2). Если оба архива Java лежат отдельно от остальных зависимостей, передайте их папку через `-JavaDependencyDirectory`.
 
 ~~~powershell
-.\scripts\Package.ps1
 $version = (Get-Content .\VERSION -Raw).Trim()
-.\scripts\Package-Portable.ps1 -MsiPath ".\runtime\packages\BslLiveReview-$version-windows-x64.msi"
+$out = ".\runtime\release-alpha" + ($version.Split('.')[-1])
+.\scripts\Package.ps1 -OutputDirectory $out
+.\scripts\Package-Portable.ps1 -MsiPath "$out\BslLiveReview-$version-windows-x64.msi"
 ~~~
 
 Если WiX установлен вне `PATH`, передайте путь к `wix.exe` через `-WixPath`. Параметр `-OutputDirectory` указывает папку для MSI и файлов, которые будут лежать рядом с ним.
 
-### Как получить архив для упаковки [BSL LS](https://github.com/1c-syntax/bsl-language-server)
+Для выпуска используйте отдельный каталог на каждую версию, как в примере выше. Не кладите туда журналы и тестовые файлы. Список библиотек с контрольными суммами берётся из `LIBRARIES.csv` в архиве `BslLiveReview-third-party-sources.zip`.
+
+## Публикация и очистка
+
+Проверьте [пакеты и работу в Конфигураторе](VERIFICATION.md), обновите документацию и описание в `docs/RELEASE-NOTES.md`. Закоммитьте изменения и отправьте их в `main`. Для публикации нужен GitHub CLI с правом создавать выпуски в `VictorMurashkin/bsl-live-review`.
+
+~~~powershell
+.\scripts\Publish-Release.ps1 -Mode Publish
+~~~
+
+Скрипт проверяет чистоту рабочего дерева, совпадение коммита с GitHub и контрольные суммы MSI и Portable ZIP. Затем создаёт черновик для версии из `VERSION`, загружает оба пакета, два файла SHA-256 и два архива исходников зависимостей. После сверки размеров и SHA-256 с GitHub он публикует предварительный выпуск и повторяет проверку.
+
+Только после подтверждения публикации скрипт удаляет из локального `runtime` более ранние комплекты той же серии с меньшим номером alpha. Он пропускает ссылки, неполные комплекты и папки с дополнительными файлами. Текущий выпуск, более новые сборки, зависимости, тестовые базы и файлы на GitHub сохраняются. Временные каталоги отдельных проверок удаляйте после успешной проверки, убедившись, что они относятся к этому прогону.
+
+Если выпуск опубликован вручную или проверка прервалась после публикации, повторите сверку и очистку без загрузки файлов.
+
+~~~powershell
+.\scripts\Publish-Release.ps1 -Mode CleanupOnly
+~~~
+
+Черновик, ошибка GitHub или несовпадение файлов остановят очистку.
+
+## Как получить архив для упаковки [BSL LS](https://github.com/1c-syntax/bsl-language-server)
 
 Распакуйте Portable ZIP этого выпуска в `runtime\layout-input`. Скопируйте запускаемый JAR и папку `lib` в отдельный ZIP командой из корня проекта.
 
