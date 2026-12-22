@@ -154,6 +154,22 @@ sealed class DiagnosticSettings
         return parameters;
     }
 
+    internal bool AddIgnoredWord(DiagnosticRuleCatalog catalog, string word)
+    {
+        if (string.IsNullOrEmpty(word)) return false;
+        foreach (char c in word)
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c == ',' || c == '"') return false;
+        var rule = catalog.Rules["Typo"];
+        var words = (string)Parameter(rule, "userWordsToIgnore") ?? "";
+        var comparison = (bool)Parameter(rule, "caseInsensitive")
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (var existing in words.Split(','))
+            if (string.Equals(existing.Trim(), word, comparison)) return false;
+        SetParameter(rule, "userWordsToIgnore", words.TrimEnd(' ', ',') +
+            (words.TrimEnd(' ', ',').Length == 0 ? "" : ",") + word);
+        return true;
+    }
+
     internal DiagnosticSettings Copy(DiagnosticRuleCatalog catalog) { return Parse(Serialize(), catalog); }
 
     string Serialize()

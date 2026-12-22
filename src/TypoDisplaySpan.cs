@@ -41,7 +41,7 @@ static class TypoDisplaySpan
         if (!found) yield return new Span(start, end);
     }
 
-    static string ExtractWord(string message)
+    internal static string ExtractWord(string message)
     {
         if (string.IsNullOrEmpty(message) || message[message.Length - 1] != '"') return null;
         string prefix;

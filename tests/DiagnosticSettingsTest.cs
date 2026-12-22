@@ -24,8 +24,17 @@ static class DiagnosticSettingsTest
         string path = Path.Combine(folder, "settings.json");
         try
         {
+            var typo = catalog.Rules["Typo"];
+            Require(settings.AddIgnoredWord(catalog, "Первое"), "first word");
+            Require(!settings.AddIgnoredWord(catalog, "Первое"), "duplicate");
+            Require(!settings.AddIgnoredWord(catalog, "x,y") && !settings.AddIgnoredWord(catalog, "x y"), "single word");
+            settings.SetParameter(typo, "caseInsensitive", true);
+            Require(!settings.AddIgnoredWord(catalog, "первое"), "ignore case");
+            Require(settings.AddIgnoredWord(catalog, "Second"), "second word");
             settings.Save(path);
             settings = DiagnosticSettings.Load(path, catalog);
+            var parameters = (Dictionary<string, object>)settings.ToServerParameters(catalog)["Typo"];
+            Require(Equals(parameters["userWordsToIgnore"], "Первое,Second"), "dictionary after restart");
             settings.SetMode(length, DiagnosticRuleMode.Default);
             var compiled = (Dictionary<string, object>)settings.ToServerParameters(catalog)["LineLength"];
             Require(Equals(compiled["maxLineLength"], 140), "disabled preference survives save/reload");

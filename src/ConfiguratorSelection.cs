@@ -227,6 +227,7 @@ sealed class PreviewSession : ApplicationContext
             SetForegroundWindow(current.Handle) && preview.NavigateToDiagnostic(source, item), (source, item) =>
             preview != null && current != null && ReferenceEquals(preview.CurrentOutline, source) &&
             SetForegroundWindow(current.Handle) && preview.NavigateToSymbol(source, item), ActivateCurrentEditor, fonts) { Icon = appIcon };
+        if (configuration == null) diagnostics.WordRequested += AddDictionaryWord;
         diagnostics.OutlineRequested += () => RequestPanelOutline(true);
         diagnostics.RemarkFilterChanged += enabled =>
         {
@@ -387,6 +388,20 @@ sealed class PreviewSession : ApplicationContext
         if (configuration != null || diagnosticCatalog != null) return;
         diagnosticCatalog = DiagnosticRuleCatalog.Load();
         diagnosticSettings = DiagnosticSettings.Load(DiagnosticSettings.SettingsPath, diagnosticCatalog);
+    }
+
+    string AddDictionaryWord(Report source, string word)
+    {
+        if (exiting || preview == null || current == null || !IsWindow(current.Handle) ||
+            !ReferenceEquals(preview.CurrentReport, source)) return "Выберите слово ещё раз.";
+        if (diagnosticSettingsDialog != null) return "Сначала закройте настройку замечаний.";
+        var updated = diagnosticSettings.Copy(diagnosticCatalog);
+        if (!updated.AddIgnoredWord(diagnosticCatalog, word)) return "Слово уже в словаре или имеет недопустимый формат.";
+        try { updated.Save(DiagnosticSettings.SettingsPath); }
+        catch (IOException e) { return "Ошибка сохранения словаря. " + e.Message; }
+        catch (UnauthorizedAccessException e) { return "Нет доступа к словарю. " + e.Message; }
+        diagnosticSettings = updated;
+        return Attach(current) ? null : "Слово сохранено. Откройте модуль для перепроверки.";
     }
 
     void ShowDiagnosticSettings()

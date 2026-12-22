@@ -45,6 +45,7 @@ sealed class DiagnosticsWindow : Form
         BackColor = Color.FromArgb(245, 247, 249)
     };
     readonly Button go = new Button { Text = "Перейти к строке", AutoSize = true, Enabled = false };
+    readonly Button addWord = new Button { Text = "В словарь…", AutoSize = true, Visible = false };
     readonly Button quickFix = new Button { Text = "Исправления…", AutoSize = true, Enabled = false };
     readonly Label status = new Label { Dock = DockStyle.Top, AutoSize = true, MinimumSize = new Size(0, 28), Text = "Нет актуального отчёта." };
     readonly Button rememberRemarks = new Button { Text = "Запомнить исходное состояние", AutoSize = true, Enabled = false };
@@ -85,6 +86,7 @@ sealed class DiagnosticsWindow : Form
     internal event Action OutlineRequested;
     internal event Action<bool> RemarkFilterChanged;
     internal event Action RemarkBaselineReset;
+    internal event Func<Report, string, string> WordRequested;
 
     public DiagnosticsWindow(Func<Report, Diagnostic, bool> navigate, Func<ModuleOutline, ModuleSymbol, bool> navigateSymbol = null,
         Func<LivePreview> activateEditor = null, PreviewFonts fonts = null)
@@ -117,6 +119,7 @@ sealed class DiagnosticsWindow : Form
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, MinimumSize = new Size(0, 38), Padding = new Padding(3) };
         actions.Controls.Add(go);
         actions.Controls.Add(quickFix);
+        actions.Controls.Add(addWord);
         var remarks = new TabPage("Замечания") { Padding = new Padding(6) };
         var remarksSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal,
             SplitterWidth = 8, Panel1MinSize = 45, Panel2MinSize = 45,
@@ -195,11 +198,14 @@ sealed class DiagnosticsWindow : Form
             var item = SelectedDiagnostic;
             go.Enabled = item != null;
             quickFix.Enabled = item != null;
+            addWord.Visible = WordRequested != null && item != null && item.code == "Typo" &&
+                TypoDisplaySpan.ExtractWord(item.message) != null;
             explanation.Text = item == null ? "" : item.message +
                 (string.IsNullOrWhiteSpace(item.explanation) ? "" : Environment.NewLine + Environment.NewLine + item.explanation);
         };
         go.Click += (sender, args) => Navigate();
         rows.DoubleClick += (sender, args) => Navigate();
+        addWord.Click += (sender, args) => ConfirmWord();
         quickFix.Click += async (sender, args) => await RunCommand(status, LoadFixes);
         rememberRemarks.Click += async (sender, args) => await RunCommand(status, editor =>
         {
@@ -275,6 +281,26 @@ sealed class DiagnosticsWindow : Form
         goDefinition.Enabled = definition != null;
         symbolHelp.Text = info.Text.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
         commandStatus.Text = info.Text.Length == 0 ? "Справка для этой позиции недоступна." : "Справка по позиции каретки.";
+    }
+
+    void ConfirmWord()
+    {
+        var source = report;
+        var item = SelectedDiagnostic;
+        if (commandRunning || WordRequested == null || item == null || item.code != "Typo") return;
+        var word = TypoDisplaySpan.ExtractWord(item.message);
+        if (word == null) return;
+        ShowingConfirmation = true;
+        try
+        {
+            string prompt = "Добавить «" + word + "» в словарь исключений для всех модулей? Перепроверка начнётся сразу.";
+            if (hasRemarkBaseline) prompt += " Сохранённый список для сравнения будет сброшен.";
+            if (MessageBox.Show(this, prompt, "BSL Live Review", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes || IsDisposed) return;
+        }
+        finally { ShowingConfirmation = false; }
+        var error = ReferenceEquals(source, report) ? WordRequested(source, word) : "Список замечаний изменился. Выберите слово ещё раз.";
+        if (!IsDisposed && error != null) status.Text = error;
     }
 
     async Task LoadFixes(LivePreview editor)
@@ -509,6 +535,7 @@ sealed class DiagnosticsWindow : Form
             explanation.Clear();
             go.Enabled = false;
             quickFix.Enabled = false;
+            addWord.Visible = false;
             status.Text = next == null ? "Нет актуального отчёта." : onlyNew
                 ? "Новых замечаний: " + remarksByLine.Length + " из " + next.diagnostics.Length
                 : "Замечаний: " + remarksByLine.Length;
