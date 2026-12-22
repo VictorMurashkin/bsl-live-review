@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Drawing;
+using System.Windows.Forms;
 
 static class PreviewLaunchTest
 {
@@ -23,10 +25,37 @@ static class PreviewLaunchTest
             last.Y = 30;
             Check(LivePreview.InlineArea(last, mark, clip, 12).IsEmpty, "different row");
             Check(LivePreview.InlinePriority(1) < LivePreview.InlinePriority("Warning"), "severity order");
-            Console.WriteLine("Java discovery passed.");
+            VerifyInlineText();
+            Console.WriteLine("Java discovery and inline label checks passed.");
             return 0;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    static void VerifyInlineText()
+    {
+        var item = new Diagnostic { message = "Не используйте устаревший метод платформы" };
+        using (var bitmap = new Bitmap(900, 80))
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            var font = Control.DefaultFont;
+            int width = TextRenderer.MeasureText(graphics, item.message, font,
+                new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            foreach (int available in new[] { width + 40, width / 2 })
+            {
+                graphics.Clear(Color.Magenta);
+                Check(LivePreview.DrawInlineLabel(graphics, font, new Rectangle(0, 0, available, 80), item), "label drawn");
+                int lastInk = -1;
+                for (int x = 0; x < bitmap.Width; x++)
+                    for (int y = 0; y < bitmap.Height; y++)
+                    {
+                        var pixel = bitmap.GetPixel(x, y);
+                        if (x >= available) Check(pixel.ToArgb() == Color.Magenta.ToArgb(), "outside label");
+                        if (pixel.G < 210 && pixel.R < 210) lastInk = x;
+                    }
+                Check(lastInk > Math.Min(width, available) * 3 / 4, "inline text truncated to first letter");
+            }
+        }
     }
 
     static void VerifyJava25(string root)
@@ -61,6 +90,6 @@ static class PreviewLaunchTest
 
     static void Check(bool condition, string scenario)
     {
-        if (!condition) throw new Exception("Java discovery failed for " + scenario);
+        if (!condition) throw new Exception("Preview check failed for " + scenario);
     }
 }

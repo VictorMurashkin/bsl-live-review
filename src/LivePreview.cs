@@ -1286,6 +1286,22 @@ sealed class LivePreview : Form
         Log("first paint r" + revision + " marks=" + markers.Count + " labels=" + paintedLabels);
     }
 
+    internal static bool DrawInlineLabel(Graphics graphics, Font font, Rectangle label, Diagnostic diagnostic)
+    {
+        const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        string text = diagnostic.message.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+        // Measure the entire message. Ellipsis applies only to the final drawing rectangle.
+        var size = TextRenderer.MeasureText(graphics, text, font, new Size(int.MaxValue, int.MaxValue), flags);
+        if (size.Height > label.Height) return false;
+        label.Width = Math.Min(label.Width, size.Width + 8);
+        graphics.FillRectangle(Brushes.AliceBlue, label);
+        label.Inflate(-3, 0);
+        TextRenderer.DrawText(graphics, text, font, label,
+            InlinePriority(diagnostic.severity) == 1 ? Color.Firebrick : Color.DarkSlateGray,
+            flags | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+        return true;
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -1308,19 +1324,7 @@ sealed class LivePreview : Form
             if (!label.IsEmpty)
             {
                 label.Offset(-Left, -Top);
-                var flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
-                    TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
-                string text = mark.Diagnostic.message.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
-                var size = TextRenderer.MeasureText(e.Graphics, text, Font, Size.Empty, flags);
-                if (size.Height <= label.Height)
-                {
-                    paintedLabels++;
-                    label.Width = Math.Min(label.Width, size.Width + 8);
-                    e.Graphics.FillRectangle(Brushes.AliceBlue, label);
-                    label.Inflate(-3, 0);
-                    TextRenderer.DrawText(e.Graphics, text, Font, label,
-                        InlinePriority(mark.Diagnostic.severity) == 1 ? Color.Firebrick : Color.DarkSlateGray, flags);
-                }
+                if (DrawInlineLabel(e.Graphics, Font, label, mark.Diagnostic)) paintedLabels++;
             }
             using (var pen = new Pen(color, 1.5f))
             {
