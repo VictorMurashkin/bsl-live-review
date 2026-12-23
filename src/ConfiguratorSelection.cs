@@ -469,6 +469,9 @@ sealed class PreviewSession : ApplicationContext
             LoadDiagnosticSettings();
             var parameters = diagnosticSettings == null ? null : diagnosticSettings.ToServerParameters(diagnosticCatalog);
             next = new LivePreview(target, java, configuration, preparation, fonts, parameters);
+            if (diagnosticSettings != null)
+                foreach (var code in DiagnosticRuleCatalog.LocalQueries.Keys)
+                    if (!diagnosticSettings.IsEnabled(diagnosticCatalog.Rules[code])) next.DisabledQueryRules.Add(code);
         }
         catch (System.Windows.Automation.ElementNotAvailableException) { return false; }
 

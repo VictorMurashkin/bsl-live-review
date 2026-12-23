@@ -17,6 +17,10 @@ static class DiagnosticSettingsTest
         Require(length.Enabled && Array.IndexOf(length.Tags, "STANDARD") >= 0, "catalog metadata");
         Require((int)length.Parameters["maxLineLength"].Default == 120, "pinned default");
         var settings = new DiagnosticSettings();
+        var localRule = catalog.Rules["MissingQueryParameter"];
+        settings.SetMode(localRule, DiagnosticRuleMode.Disabled);
+        Require(!settings.Copy(catalog).IsEnabled(localRule) && !settings.ToServerParameters(catalog).ContainsKey(localRule.Code),
+            "save local checks without sending them to the language server");
         settings.SetParameter(length, "maxLineLength", 140);
         settings.SetMode(length, DiagnosticRuleMode.Disabled);
         Require(Equals(settings.ToServerParameters(catalog)["LineLength"], false), "disable wins over parameters");

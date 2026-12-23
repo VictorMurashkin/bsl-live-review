@@ -117,6 +117,7 @@ sealed class LivePreview : Form
     long renderedEpoch = -1;
 
     internal bool InlineRemarks;
+    internal readonly HashSet<string> DisabledQueryRules = new HashSet<string>();
     readonly Dictionary<int, Rectangle> lineEnds = new Dictionary<int, Rectangle>();
     Rectangle lineClip;
     int paintedLabels;
@@ -572,7 +573,17 @@ sealed class LivePreview : Form
     {
         try
         {
-            var result = await Task.Run(() => client.Analyze(requestedRevision, source));
+            var result = await Task.Run(() =>
+            {
+                var analyzed = client.Analyze(requestedRevision, source);
+                if (DisabledQueryRules.Count < DiagnosticRuleCatalog.LocalQueries.Count)
+                {
+                    var local = QueryParameters.Check(source);
+                    if (local.Count != 0) analyzed.diagnostics = analyzed.diagnostics
+                        .Concat(local.Where(item => !DisabledQueryRules.Contains(item.code))).ToArray();
+                }
+                return analyzed;
+            });
             if (!IsDisposed) Receive(result);
         }
         catch (OperationCanceledException) { }

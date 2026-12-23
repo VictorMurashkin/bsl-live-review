@@ -190,7 +190,7 @@ sealed class DiagnosticSettingsDialog : Form
         fields.RowCount = 0;
         if (rule == null) { description.Text = ""; return; }
         string explanation = "";
-        try { explanation = BslLanguageClient.ReadExplanation(runtime, rule.Code); }
+        try { explanation = rule.LocalExplanation ?? BslLanguageClient.ReadExplanation(runtime, rule.Code); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         description.Text = rule.Code + Environment.NewLine + explanation;

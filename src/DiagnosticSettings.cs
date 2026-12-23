@@ -49,6 +49,7 @@ sealed class DiagnosticRule
     public string[] Tags { get; set; }
     public Dictionary<string, DiagnosticParameter> Parameters { get; set; }
     internal string Code { get; set; }
+    internal string LocalExplanation { get; set; }
 
     internal bool TryParse(string name, string text, out object value)
     {
@@ -65,8 +66,17 @@ sealed class DiagnosticRuleCatalog
     DiagnosticRuleCatalog(Dictionary<string, DiagnosticRule> rules)
     {
         Rules = rules;
+        foreach (var local in LocalQueries)
+            rules.Add(local.Key, new DiagnosticRule { Name = local.Value[0], LocalExplanation = local.Value[1],
+                Tags = new[] { "SQL" }, Enabled = true, Parameters = new Dictionary<string, DiagnosticParameter>() });
         foreach (var rule in rules) rule.Value.Code = rule.Key;
     }
+
+    internal static readonly Dictionary<string, string[]> LocalQueries = new Dictionary<string, string[]> {
+        { "MissingQueryParameter", new[] { "Не задан параметр запроса", "Имя встречается в тексте запроса. Задайте значение до выполнения запроса. Для вставки вызовов поставьте каретку в присваивание текста и нажмите Ctrl+Shift+Q." } },
+        { "RepeatedQueryParameter", new[] { "Параметр запроса задан повторно", "Следующий вызов заменяет предыдущее значение. Проверьте, нужна ли повторная установка до выполнения запроса." } },
+        { "ExtraQueryParameter", new[] { "Лишний параметр запроса", "В статическом тексте запроса нет такого параметра. Проверьте написание имени и назначение вызова." } }
+    };
 
     internal static DiagnosticRuleCatalog Load()
     {
@@ -141,6 +151,7 @@ sealed class DiagnosticSettings
         foreach (var entry in rules)
         {
             var rule = catalog.Rules[entry.Key];
+            if (rule.LocalExplanation != null) continue;
             var preference = entry.Value;
             if (!IsEnabled(rule))
             {

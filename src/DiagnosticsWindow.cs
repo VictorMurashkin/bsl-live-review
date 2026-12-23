@@ -320,7 +320,18 @@ sealed class DiagnosticsWindow : Form
         var source = report;
         string text = editor.SourceFor(source);
         if (item == null || item.range == null) return;
-        var fixes = await editor.QueryModule(source.revision, client => client.GetQuickFixes(source.revision, item));
+        ModuleEditOption[] fixes;
+        if (item.code == "MissingQueryParameter")
+        {
+            var option = QueryParameters.Suggest(new ModuleSelection(source.revision, text, item.range));
+            fixes = option == null ? new ModuleEditOption[0] : new[] { option };
+        }
+        else if (item.source == "BSL Live Review")
+        {
+            status.Text = "Проверьте вызов вручную. Вычисление значения может иметь побочные эффекты.";
+            return;
+        }
+        else fixes = await editor.QueryModule(source.revision, client => client.GetQuickFixes(source.revision, item));
         await PreviewChanges(editor, source.revision, text, fixes, null, status, "Для замечания нет локальных исправлений.");
     }
 

@@ -18,6 +18,7 @@ static class ConfiguratorSelectionTest
     static void Main()
     {
         VerifyQueryParameters();
+        VerifyParameterDiagnostics();
         var first = new ConfiguratorWindow(11, new IntPtr(101), @"C:\1cv8\8.3.27\bin", "8.3.27");
         var second = new ConfiguratorWindow(22, new IntPtr(102), @"C:\1cv8\8.5.1\bin", "8.5.1");
         Expect(!ConfiguratorWindow.ShouldAttach(null, null), "Wait for an active Configurator");
@@ -327,6 +328,36 @@ static class ConfiguratorSelectionTest
     {
         var point = ModuleText.PositionAt(ModuleText.LineOffsets(text), text.IndexOf(needle, StringComparison.Ordinal));
         return QueryParameters.Suggest(new ModuleSelection(1, text, new Span { start = point, end = point }));
+    }
+
+    static void VerifyParameterDiagnostics()
+    {
+        const string head = "Запрос = Новый Запрос;\r\nЗапрос.Текст = \"ВЫБРАТЬ &Дата, &Склад, &склад, \"\"&Текст\"\" // &Нет\r\n|\";\r\n";
+        const string set = "Запрос.УстановитьПараметр(\"Дата\", Дата);\r\n";
+        string source = head + set + set.Replace("Дата", "дата") + set.Replace("Дата", "Фирма");
+        var items = QueryParameters.Check(source).ToArray();
+        Expect(items.Length == 3 && items.Any(x => x.code == "MissingQueryParameter" && x.message.Contains("Склад")
+            && x.range.start.line == 1 && x.range.start.character == 31) &&
+            items.Any(x => x.code == "RepeatedQueryParameter" && x.range.start.line == 4) &&
+            items.Any(x => x.code == "ExtraQueryParameter" && x.range.start.line == 5), "missing, repeated and extra parameters");
+        foreach (var unsafeCode in new[] { head + "Если Флаг Тогда\n" + set + "КонецЕсли;",
+            head + set.Replace("\"Дата\"", "Имя"), head + "Передать(Запрос);", head + "Запрос.Текст = Строка;",
+            head.Replace("|\";", "|\" + Условие;"), head + "Запрос.УстановитьПараметр(\"Дата\", ",
+            head + "Запрос.Параметры.Вставить(\"Склад\", Склад);", head + "Запрос.Текст = Запрос.Текст + Хвост;" })
+            Expect(!QueryParameters.Check(unsafeCode).Any(), "ambiguous query must not produce diagnostics");
+        Expect(!QueryParameters.Check(head + set + set.Replace("Дата", "Склад")).Any(), "all parameters supplied");
+        Expect(QueryParameters.Check(head + set + "Р = Запрос.Выполнить();\n" + set).Count() == 1,
+            "execution ends a query check");
+        Expect(QueryParameters.Check("Q = New Query; Q.Text = \"SELECT &Item\"; Q.SetParameter(\"Other\", F(1, 2));").Count() == 2,
+            "English syntax and nested arguments");
+        Expect(QueryParameters.Check(head + set + "Возврат Запрос.Выполнить();").Single().message.Contains("Склад"),
+            "returning an execution result checks the query");
+        var missing = items.Single(x => x.code == "MissingQueryParameter");
+        var suggestion = QueryParameters.Suggest(new ModuleSelection(1, source, missing.range));
+        var applied = ModuleChange.Create(source, suggestion.Edits);
+        Expect(applied != null && QueryParameters.Check(source.Insert(applied.Start, applied.After)).Count == 2,
+            "the quick fix adds only the missing parameter");
+        Expect(QueryParameters.Check(head + set + head + set).Count() == 2, "independent query lifetimes");
     }
 
     static void VerifyQueryParameters()

@@ -2,7 +2,7 @@
 
 **Проверка кода по стандартам разработки 1С прямо в открытом модуле Конфигуратора.**
 
-**Предварительный выпуск v0.1.0-alpha.31** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.31/BslLiveReview-0.1.0-alpha.31-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.31/BslLiveReview-0.1.0-alpha.31-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.31)
+**Предварительный выпуск v0.1.0-alpha.32** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.32/BslLiveReview-0.1.0-alpha.32-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.32/BslLiveReview-0.1.0-alpha.32-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.32)
 
 Откройте модуль и пишите код как обычно. Утилита подчёркивает замечания волнами, например слишком длинную строку или опечатку. Наведите указатель на волну, чтобы прочитать замечание и пояснение к правилу. Чтобы видеть сообщения прямо рядом со строками, включите **«Замечания справа от кода»** в меню значка рядом с часами.
 
@@ -15,6 +15,8 @@
 1. Скачайте один из пакетов по ссылке выше. Установите MSI и выберите **BSL Live Review** в меню «Пуск» или распакуйте Portable ZIP и запустите `BslLiveReview.exe`.
 2. Откройте нужный модуль в Конфигураторе. Утилита подключится к активному окну и покажет волны после проверки.
 3. Чтобы увидеть весь список и перейти к нужной строке, откройте **«Помощник по модулю»** из меню значка утилиты рядом с часами.
+
+Утилита [проверяет параметры запроса](docs/USER-GUIDE.md#проверка-параметров-запроса) и подчёркивает пропуски, повторы и лишние вызовы прямо в редакторе.
 
 Выделите код и нажмите `Alt+F`, чтобы отформатировать его и разнести несколько операторов по строкам. Чтобы [добавить недостающие параметры запроса](docs/USER-GUIDE.md#как-добавить-параметры-запроса), поставьте каретку в присваивание текста запроса и нажмите `Ctrl+Shift+Q`. Обе команды открывают предпросмотр без вызова помощника.
 
