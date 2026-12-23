@@ -36,7 +36,7 @@ sealed class ModuleChange
 
     internal static ModuleChange Create(string source, ModuleTextEdit[] edits, Span allowed = null)
     {
-        if (edits == null || edits.Length == 0 || edits.Any(edit => edit == null || edit.range == null ||
+        if (edits == null || (allowed == null && edits.Length == 0) || edits.Any(edit => edit == null || edit.range == null ||
             edit.newText == null || edit.newText.IndexOf('\0') >= 0)) return null;
         var lines = ModuleText.LineOffsets(source);
         int lower = allowed == null ? 0 : ModuleText.Offset(lines, source, allowed.start);
@@ -48,7 +48,7 @@ sealed class ModuleChange
             End = ModuleText.Offset(lines, source, edit.range.end),
             Text = edit.newText
         }).OrderBy(edit => edit.Start).ToArray();
-        int start = changes[0].Start;
+        int start = changes.Length == 0 ? lower : changes[0].Start;
         int end = start;
         var replacement = new StringBuilder();
         string newline = source.Contains("\r\n") ? "\r\n" : "\n";
@@ -62,8 +62,17 @@ sealed class ModuleChange
         }
         string before = source.Substring(start, end - start);
         string after = replacement.ToString();
-        if (allowed != null && !ModuleText.SameFormattingTokens(source,
-            source.Substring(0, start) + after + source.Substring(end))) return null;
+        if (allowed != null)
+        {
+            string formatted = source.Substring(0, start) + after + source.Substring(end);
+            int suffixLength = source.Length - upper;
+            int limit = formatted.Length - suffixLength;
+            string separated = ModuleText.SeparateStatements(formatted, lower, limit, newline);
+            if (!ModuleText.SameFormattingTokens(source, separated)) return null;
+            if (separated != formatted)
+                return new ModuleChange(lower, upper, source.Substring(lower, upper - lower),
+                    separated.Substring(lower, separated.Length - suffixLength - lower));
+        }
         return before == after ? null : new ModuleChange(start, end, before, after);
     }
 
@@ -134,6 +143,42 @@ static class ModuleText
         @"//[^\r\n]*|""(?:""""|[^""])*(?:""|\z)|'(?:[^'])*(?:'|\z)|" +
         @"[\p{L}_][\p{L}\p{M}\p{Nd}_]*|\d+(?:\.\d+)?|<>|<=|>=|\S",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // Scan from the beginning so a selection inside a multiline literal stays protected.
+    internal static string SeparateStatements(string source, int lower, int upper, string newline)
+    {
+        var result = new StringBuilder();
+        int copied = 0, previousEnd = 0, lineStart = 0;
+        bool separator = false, directive = false;
+        string indent = "";
+        foreach (Match match in FormattingTokens.Matches(source))
+        {
+            int at = match.Index;
+            if (at >= upper) break;
+            string token = match.Value;
+            if (at > previousEnd && source.IndexOf('\n', previousEnd, at - previousEnd) >= 0)
+            {
+                lineStart = source.LastIndexOf('\n', at - 1) + 1;
+                directive = separator = false;
+            }
+            bool comment = token.StartsWith("//", StringComparison.Ordinal);
+            if (token == "#" || token == "&") directive = true;
+            if (separator && !directive && !comment && token != ";" && previousEnd - 1 >= lower &&
+                at + match.Length <= upper)
+            {
+                result.Append(source, copied, previousEnd - copied).Append(newline).Append(indent);
+                copied = at;
+            }
+            if (lineStart >= 0 && !comment)
+            {
+                indent = source.Substring(lineStart, at - lineStart);
+                lineStart = -1;
+            }
+            separator = token == ";" && !directive;
+            previousEnd = at + match.Length;
+        }
+        return copied == 0 ? source : result.Append(source, copied, source.Length - copied).ToString();
+    }
 
     internal static bool SameFormattingTokens(string before, string after)
     {

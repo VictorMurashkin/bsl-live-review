@@ -244,6 +244,10 @@ sealed class PreviewSession : ApplicationContext
             preview != null && current != null && ReferenceEquals(preview.CurrentOutline, source) &&
             SetForegroundWindow(current.Handle) && preview.NavigateToSymbol(source, item), ActivateCurrentEditor, fonts) { Icon = appIcon };
         if (configuration == null) diagnostics.WordRequested += AddDictionaryWord;
+        diagnostics.ShortcutFeedback += message =>
+        {
+            if (!diagnosticsShown) tray.ShowCommandMessage(message);
+        };
         diagnostics.OutlineRequested += () => RequestPanelOutline(true);
         diagnostics.RemarkFilterChanged += enabled =>
         {
@@ -283,7 +287,24 @@ sealed class PreviewSession : ApplicationContext
         return GetForegroundWindow() == current.Handle || SetForegroundWindow(current.Handle) ? preview : null;
     }
 
-    async Task RunEditorShortcut(Func<DiagnosticsWindow, Action, Task> execute)
+    async Task RunEditShortcut(Func<DiagnosticsWindow, Task> execute)
+    {
+        if (preview == null || current == null || GetForegroundWindow() != current.Handle) return;
+        // The command uses the panel's edit pipeline without showing or activating it.
+        if (diagnostics == null) CreateDiagnostics();
+        var panel = diagnostics;
+        if (panel.ShowingConfirmation || panel.CommandRunning) return;
+        try
+        {
+            await execute(panel);
+        }
+        finally
+        {
+            if (ReferenceEquals(diagnostics, panel) && !diagnosticsShown) CloseDiagnostics();
+        }
+    }
+
+    async Task RunSignatureShortcut(ModuleSelection selection)
     {
         if (preview == null || current == null || GetForegroundWindow() != current.Handle) return;
         if (!diagnosticsShown)
@@ -293,7 +314,7 @@ sealed class PreviewSession : ApplicationContext
         }
         if (diagnostics == null) CreateDiagnostics();
         if (diagnostics.ShowingConfirmation) return;
-        await execute(diagnostics, () => ShowDiagnostics(false));
+        await diagnostics.ShowSignature(() => ShowDiagnostics(false), selection);
         UpdateDiagnostics();
     }
 
@@ -458,8 +479,9 @@ sealed class PreviewSession : ApplicationContext
         preview.FormClosed += PreviewClosed;
         preview.PopupVisibilityChanged += UpdateDiagnostics;
         preview.OutlineChanged += UpdateDiagnostics;
-        preview.FormatSelectionRequested += async selection => await RunEditorShortcut((panel, show) => panel.FormatSelected(show, selection));
-        preview.SignatureRequested += async selection => await RunEditorShortcut((panel, show) => panel.ShowSignature(show, selection));
+        preview.FormatSelectionRequested += async selection => await RunEditShortcut(panel => panel.FormatSelected(selection));
+        preview.QueryParametersRequested += async selection => await RunEditShortcut(panel => panel.AddQueryParameters(selection));
+        preview.SignatureRequested += async selection => await RunSignatureShortcut(selection);
         preview.Show();
         stopReason = null;
         canRetry = false;
@@ -608,6 +630,11 @@ sealed class PreviewTray : IDisposable
             diagnosticsItem.Checked = diagnosticsShown;
             icon.Text = message.Length <= 63 ? message : "BSL Live Review";
         });
+    }
+
+    internal void ShowCommandMessage(string message)
+    {
+        Post(() => icon.ShowBalloonTip(4000, "BSL Live Review", message, ToolTipIcon.Info));
     }
 
     internal void ShowStopReason(string message)

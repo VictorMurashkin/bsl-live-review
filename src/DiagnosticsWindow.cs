@@ -79,6 +79,15 @@ sealed class DiagnosticsWindow : Form
     ModuleSelection inspected;
     Span definition;
     bool commandRunning;
+    internal bool CommandRunning { get { return commandRunning; } }
+    internal event Action<string> ShortcutFeedback;
+
+    void ReportCommandMessage(Label feedback, string message)
+    {
+        if (IsDisposed) return;
+        feedback.Text = message;
+        if (!Visible && ShortcutFeedback != null) ShortcutFeedback(message);
+    }
     PreviewFonts fonts;
     readonly Font[] panelFonts = new Font[4];
     ModuleEditPreview openPreview;
@@ -163,7 +172,7 @@ sealed class DiagnosticsWindow : Form
         var signature = new Button { Text = "Параметры вызова (Ctrl+Shift+A)", AutoSize = true };
         var format = new Button { Text = "Форматировать выделение… (Alt+F)", AutoSize = true };
         var formatModule = new Button { Text = "Форматировать модуль…", AutoSize = true };
-        var parameters = new Button { Text = "Добавить параметры запроса…", AutoSize = true };
+        var parameters = new Button { Text = "Добавить параметры запроса… (Ctrl+Shift+Q)", AutoSize = true };
         codeActions.Controls.AddRange(new Control[] { inspect, goDefinition, signature, format, formatModule, parameters });
         toolsTab.Controls.Add(symbolHelp);
         toolsTab.Controls.Add(codeActions);
@@ -222,17 +231,8 @@ sealed class DiagnosticsWindow : Form
         resetRemarks.Click += (sender, args) => { if (RemarkBaselineReset != null) RemarkBaselineReset(); };
         inspect.Click += async (sender, args) => await RunCommand(commandStatus, Inspect);
         format.Click += async (sender, args) => await FormatSelected();
-        parameters.Click += async (sender, args) => await RunCommand(commandStatus, async editor =>
-        {
-            var selection = editor.CaptureSelection();
-            var option = await Task.Run(() => QueryParameters.Suggest(selection));
-            if (IsDisposed) return;
-            if (option == null) { commandStatus.Text = "Нет недостающих параметров запроса."; return; }
-            editor.ValidateSelection(selection);
-            await PreviewChanges(editor, selection.Revision, selection.Source, new[] { option }, null,
-                commandStatus, "Не удалось подготовить параметры запроса.");
-        });
-        formatModule.Click += async (sender, args) => await RunCommand(commandStatus, editor => Format(editor, null, true));
+        parameters.Click += async (sender, args) => await AddQueryParameters();
+        formatModule.Click += async (sender, args) => await RunCommand(commandStatus, editor => Format(editor, true));
         signature.Click += async (sender, args) => await ShowSignature();
         goDefinition.Click += async (sender, args) => await RunCommand(commandStatus, editor =>
         {
@@ -274,8 +274,8 @@ sealed class DiagnosticsWindow : Form
         }
         catch (Exception error)
         {
-            if (!IsDisposed) feedback.Text = error is InvalidOperationException ? error.Message :
-                "Команда недоступна. Проверьте текущий модуль и повторите.";
+            ReportCommandMessage(feedback, error is InvalidOperationException ? error.Message :
+                "Команда недоступна. Проверьте текущий модуль и повторите.");
             LivePreview.Log("module command: " + error.GetType().Name);
         }
         finally { commandRunning = false; }
@@ -324,6 +324,20 @@ sealed class DiagnosticsWindow : Form
         await PreviewChanges(editor, source.revision, text, fixes, null, status, "Для замечания нет локальных исправлений.");
     }
 
+    internal Task AddQueryParameters(ModuleSelection shortcut = null)
+    {
+        return RunCommand(commandStatus, async editor =>
+        {
+            var selection = shortcut ?? editor.CaptureSelection();
+            var option = await Task.Run(() => QueryParameters.Suggest(selection));
+            if (IsDisposed) return;
+            if (option == null) { ReportCommandMessage(commandStatus, "Нет недостающих параметров запроса."); return; }
+            editor.ValidateSelection(selection);
+            await PreviewChanges(editor, selection.Revision, selection.Source, new[] { option }, null,
+                commandStatus, "Не удалось подготовить параметры запроса.");
+        });
+    }
+
     internal Task ShowSignature(Action showPanel = null, ModuleSelection shortcut = null)
     {
         tabs.SelectedTab = toolsTab;
@@ -347,11 +361,10 @@ sealed class DiagnosticsWindow : Form
         });
     }
 
-    async Task Format(LivePreview editor, Action showPanel, bool entireModule = false, ModuleSelection shortcut = null)
+    async Task Format(LivePreview editor, bool entireModule = false, ModuleSelection shortcut = null)
     {
         LivePreview.LogFormatTiming("capture started");
         var selection = shortcut ?? (entireModule ? editor.CaptureModule() : editor.CaptureSelection());
-        if (showPanel != null) showPanel();
         if (selection.Range.start.line == selection.Range.end.line &&
             selection.Range.start.character == selection.Range.end.character)
             throw new InvalidOperationException(entireModule ? "Модуль пуст." : "Выделите код в редакторе модуля.");
@@ -365,13 +378,12 @@ sealed class DiagnosticsWindow : Form
         await PreviewChanges(editor, selection.Revision, selection.Source,
             new[] { new ModuleEditOption(entireModule ? "Форматирование модуля" : "Форматирование выделения", edits) },
             selection.Range, commandStatus, entireModule ? "В модуле нет изменений форматирования." :
-                "Для выделения нет изменений в выбранных границах.");
+                "Форматирование не изменило выделенный код.");
     }
 
-    internal Task FormatSelected(Action showPanel = null, ModuleSelection shortcut = null)
+    internal Task FormatSelected(ModuleSelection shortcut = null)
     {
-        tabs.SelectedTab = toolsTab;
-        return RunCommand(commandStatus, editor => Format(editor, showPanel, false, shortcut));
+        return RunCommand(commandStatus, editor => Format(editor, false, shortcut));
     }
 
     async Task PreviewChanges(LivePreview editor, int revision, string text, ModuleEditOption[] options, Span allowed, Label feedback, string noChanges)
@@ -381,7 +393,7 @@ sealed class DiagnosticsWindow : Form
             .Where(item => item.Change != null).ToArray();
         if (available.Length == 0)
         {
-            feedback.Text = noChanges;
+            ReportCommandMessage(feedback, noChanges);
             return;
         }
 
@@ -395,7 +407,13 @@ sealed class DiagnosticsWindow : Form
             };
             ShowingConfirmation = true;
             openPreview = dialog;
-            try { chosen = dialog.ShowDialog(this) == DialogResult.OK ? dialog.Selected : null; }
+            try
+            {
+                // A hidden owner would position the preview relative to an invisible form.
+                if (!Visible) dialog.StartPosition = FormStartPosition.CenterScreen;
+                var result = Visible ? dialog.ShowDialog(this) : dialog.ShowDialog();
+                chosen = result == DialogResult.OK ? dialog.Selected : null;
+            }
             finally { ShowingConfirmation = false; openPreview = null; }
         }
         if (chosen == null) { feedback.Text = "Изменения отменены."; return; }

@@ -217,7 +217,7 @@ sealed class LivePreview : Form
             var window = Handle;
             paintGate = new ViewportPaintGate(() => clock.ElapsedMilliseconds,
                 alpha => ViewportNavigation.SetLayeredWindowAttributes(window, 0xFF00FF, alpha, 3));
-            navigation = new ViewportNavigation(designer, window, paintGate, Log, QueueFormatSelection, QueueSignature);
+            navigation = new ViewportNavigation(designer, window, paintGate, Log, QueueFormatSelection, QueueSignature, QueueQueryParameters);
             timer.Start();
             Log("Designer window=" + designer + " pid=" + target.Pid + " platform=" + target.Version);
         };
@@ -764,6 +764,7 @@ sealed class LivePreview : Form
 
     internal event Action<ModuleSelection> FormatSelectionRequested;
     internal event Action<ModuleSelection> SignatureRequested;
+    internal event Action<ModuleSelection> QueryParametersRequested;
 
     static readonly bool measurePerformance = Environment.GetEnvironmentVariable("BSL_REVIEW_BENCHMARK") == "1";
 
@@ -779,18 +780,26 @@ sealed class LivePreview : Form
 
     internal void ActivatePreviewDialog(IntPtr dialog) { navigation.ActivatePreviewDialog(dialog); }
 
+    enum EditorCommand { Format, Signature, QueryParameters }
+
+    void QueueQueryParameters()
+    {
+        QueueEditorShortcut(EditorCommand.QueryParameters, DateTimeOffset.UtcNow);
+    }
+
     void QueueSignature()
     {
-        QueueEditorShortcut(false, DateTimeOffset.UtcNow);
+        QueueEditorShortcut(EditorCommand.Signature, DateTimeOffset.UtcNow);
     }
 
     void QueueFormatSelection(DateTimeOffset requestedAt)
     {
-        QueueEditorShortcut(true, requestedAt);
+        QueueEditorShortcut(EditorCommand.Format, requestedAt);
     }
 
-    void QueueEditorShortcut(bool format, DateTimeOffset requestedAt)
+    void QueueEditorShortcut(EditorCommand command, DateTimeOffset requestedAt)
     {
+        bool format = command == EditorCommand.Format;
         if (System.Threading.Interlocked.Exchange(ref shortcutPending, 1) != 0) return;
         preparingFormatShortcut = true;
         long input = navigation.CaretInput;
@@ -850,7 +859,8 @@ sealed class LivePreview : Form
                     }
                     if (!CanFormatShortcut(requestedEditor) || input != navigation.CaretInput || report == null) return;
                     if (!EditorHasFocus() || revision != selection.Revision) return;
-                    var dispatch = format ? FormatSelectionRequested : SignatureRequested;
+                    var dispatch = format ? FormatSelectionRequested :
+                        command == EditorCommand.QueryParameters ? QueryParametersRequested : SignatureRequested;
                     if (format) LogFormatTiming("editor ready");
                     if (dispatch != null) dispatch(selection);
                 }

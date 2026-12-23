@@ -18,6 +18,14 @@ static class ViewportPaintGateTest
             !ViewportNavigation.IsFormatShortcut('F', true, false, false, true) &&
             !ViewportNavigation.IsFormatShortcut('G', true, false, false, false),
             "The format shortcut matches only Alt+F.");
+        Require(ViewportNavigation.IsQueryShortcut('Q', false, true, true, false) &&
+            !ViewportNavigation.IsQueryShortcut('Q', false, true, false, false) &&
+            !ViewportNavigation.IsQueryShortcut('Q', false, false, true, false) &&
+            !ViewportNavigation.IsQueryShortcut('Q', true, true, true, false) &&
+            !ViewportNavigation.IsQueryShortcut('Q', false, true, true, true) &&
+            !ViewportNavigation.IsQueryShortcut('A', false, true, true, false) &&
+            !ViewportNavigation.IsQueryShortcut(0x20, false, true, true, false),
+            "Only Ctrl+Shift+Q opens query parameters.");
         Require(ViewportNavigation.IsSignatureShortcut('A', false, true, true, false) &&
             !ViewportNavigation.IsSignatureShortcut('A', false, true, false, false) &&
             !ViewportNavigation.IsSignatureShortcut('A', true, true, true, false) &&

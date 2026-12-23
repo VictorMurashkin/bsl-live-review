@@ -239,6 +239,7 @@ sealed class ViewportNavigation : IDisposable
     const int ControlKey = 0x11;
     const int SpaceKey = 0x20;
     const int SignatureKey = 'A';
+    const int QueryKey = 'Q';
 
     [StructLayout(LayoutKind.Sequential)]
     struct Point { public int X, Y; }
@@ -310,6 +311,7 @@ sealed class ViewportNavigation : IDisposable
     readonly Action<string> log;
     readonly Action<DateTimeOffset> formatSelection;
     readonly Action signatureHelp;
+    readonly Action queryParameters;
     readonly HookCallback keyboard;
     readonly HookCallback mouse;
     readonly ViewportMouseDrag mouseDrag;
@@ -322,13 +324,13 @@ sealed class ViewportNavigation : IDisposable
     long caretInput;
     bool formatKeyHeld;
     bool formatPending;
-    bool signatureKeyHeld;
+    int heldCommandKey;
 
     public AnalysisInput LastInput { get { return lastInput; } }
     internal long CaretInput { get { return Interlocked.Read(ref caretInput); } }
 
     public ViewportNavigation(IntPtr designer, IntPtr overlay, ViewportPaintGate gate, Action<string> log,
-        Action<DateTimeOffset> formatSelection, Action signatureHelp)
+        Action<DateTimeOffset> formatSelection, Action signatureHelp, Action queryParameters)
     {
         this.designer = designer;
         this.overlay = overlay;
@@ -337,6 +339,7 @@ sealed class ViewportNavigation : IDisposable
         this.log = log;
         this.formatSelection = formatSelection;
         this.signatureHelp = signatureHelp;
+        this.queryParameters = queryParameters;
         mouseDrag = new ViewportMouseDrag(gate);
         keyboard = OnKeyboard;
         mouse = OnMouse;
@@ -447,12 +450,16 @@ sealed class ViewportNavigation : IDisposable
             if (up) formatKeyHeld = false;
             return new IntPtr(1);
         }
-        if (key == SignatureKey && signatureKeyHeld)
+        if (heldCommandKey != 0 && key == heldCommandKey)
         {
             if (up)
             {
-                signatureKeyHeld = false;
-                if (GetForegroundWindow() == designer && EditorShortcutsAvailable) signatureHelp();
+                heldCommandKey = 0;
+                if (GetForegroundWindow() == designer && EditorShortcutsAvailable)
+                {
+                    if (key == QueryKey) queryParameters();
+                    else signatureHelp();
+                }
             }
             return new IntPtr(1);
         }
@@ -469,11 +476,15 @@ sealed class ViewportNavigation : IDisposable
                 formatPending = true;
                 return new IntPtr(1);
             }
-            if (EditorShortcutsAvailable && IsSignatureShortcut(key, alt, control, shift,
-                GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0))
+            if (EditorShortcutsAvailable && heldCommandKey == 0 && (key == SignatureKey || key == QueryKey))
             {
-                signatureKeyHeld = true;
-                return new IntPtr(1);
+                bool windows = GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0;
+                if (IsSignatureShortcut(key, alt, control, shift, windows) ||
+                    IsQueryShortcut(key, alt, control, shift, windows))
+                {
+                    heldCommandKey = key;
+                    return new IntPtr(1);
+                }
             }
             if (InvalidatesFrame(key))
             {
@@ -496,6 +507,11 @@ sealed class ViewportNavigation : IDisposable
     internal static bool IsFormatShortcut(int key, bool alt, bool control, bool shift, bool windows)
     {
         return key == 'F' && alt && !control && !shift && !windows;
+    }
+
+    internal static bool IsQueryShortcut(int key, bool alt, bool control, bool shift, bool windows)
+    {
+        return key == QueryKey && !alt && control && shift && !windows;
     }
 
     internal static bool IsSignatureShortcut(int key, bool alt, bool control, bool shift, bool windows)

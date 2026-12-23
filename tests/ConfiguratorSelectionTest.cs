@@ -181,6 +181,24 @@ static class ConfiguratorSelectionTest
             Expect(DiagnosticsPlacement.Load(placementFile) == null, "Invalid placement uses defaults");
         }
         finally { File.Delete(placementFile); }
+        const string packed = "\tЗапрос = Новый Запрос; Запрос.Текст = \"ВЫБРАТЬ &Дата; &Склад\"; Запрос.Выполнить(); // а; б";
+        var packedRange = new Span { start = new Position(), end = new Position { character = packed.Length } };
+        var packedEdit = new ModuleTextEdit { range = packedRange, newText = packed };
+        var packedChange = ModuleChange.Create(packed, new[] { packedEdit }, packedRange);
+        Expect(packedChange != null && packedChange.After == "\tЗапрос = Новый Запрос;\n\tЗапрос.Текст = \"ВЫБРАТЬ &Дата; &Склад\";\n\tЗапрос.Выполнить(); // а; б",
+            "Split adjacent statements even when the formatter returns identical text");
+        const string nestedCode = "Если Флаг Тогда\r\n\t\tА(); Б();\r\nКонецЕсли;";
+        var nestedRange = new Span { start = new Position { line = 1, character = 2 },
+            end = new Position { line = 1, character = 11 } };
+        var local = ModuleChange.Create(nestedCode, new ModuleTextEdit[0], nestedRange);
+        Expect(local != null && local.After == "А();\r\n\t\tБ();" && local.Before == "А(); Б();",
+            "Keep indentation outside the selection and preserve CRLF with no server edits");
+        const string literalCode = "А = \"Текст \"\"цитата; слово\"\"\n    |строка; текст\"; // а; б\n#Область Описание; Текст";
+        Expect(ModuleText.SeparateStatements(literalCode, 0, literalCode.Length, "\n") == literalCode &&
+            ModuleText.SeparateStatements(literalCode, 5, literalCode.Length, "\n") == literalCode,
+            "Protect multiline strings, escaped quotes, comments and directives");
+        Expect(ModuleText.SeparateStatements("А(); Б(); В();", 5, 14, "\n") == "А(); Б();\nВ();",
+            "Never split before the selected statement");
         const string originalText = "Первая\r\nВторая\r\nТретья";
         var middle = new Span { start = new Position { line = 1 }, end = new Position { line = 2 } };
         var middleEdit = new ModuleTextEdit { range = middle, newText = "  Вторая\n" };
