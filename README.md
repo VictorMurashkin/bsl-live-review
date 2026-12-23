@@ -2,7 +2,7 @@
 
 **Проверка кода по стандартам разработки 1С прямо в открытом модуле Конфигуратора.**
 
-**Предварительный выпуск v0.1.0-alpha.32** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.32/BslLiveReview-0.1.0-alpha.32-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.32/BslLiveReview-0.1.0-alpha.32-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.32)
+**Предварительный выпуск v0.1.0-alpha.33** · [Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.33/BslLiveReview-0.1.0-alpha.33-windows-x64.msi) · [Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.0-alpha.33/BslLiveReview-0.1.0-alpha.33-portable-windows-x64.zip) · [Страница выпуска](https://github.com/VictorMurashkin/bsl-live-review/releases/tag/v0.1.0-alpha.33)
 
 Откройте модуль и пишите код как обычно. Утилита подчёркивает замечания волнами, например слишком длинную строку или опечатку. Наведите указатель на волну, чтобы прочитать замечание и пояснение к правилу. Чтобы видеть сообщения прямо рядом со строками, включите **«Замечания справа от кода»** в меню значка рядом с часами.
 

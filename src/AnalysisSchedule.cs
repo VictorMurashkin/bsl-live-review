@@ -12,9 +12,9 @@ sealed class AnalysisInput
     public static bool IsBoundaryKey(int key, bool control, bool alt, bool shift, bool rightAlt = false)
     {
         if (control && rightAlt || key == 0xE7 || key == 0xE5) return false; // AltGr, Unicode packet, IME
-        if (control || key == 0x0D || key == 0x20) return true;
+        if (control || key == 0x0D || key == 0x20 || key >= 0x21 && key <= 0x28) return true;
         if (alt) return key < 0x60 || key > 0x69; // Alt+numpad can insert a character.
-        return shift && (key == 0x08 || key == 0x09 || key == 0x1B || key >= 0x21 && key <= 0x28
+        return shift && (key == 0x08 || key == 0x09 || key == 0x1B
             || key == 0x2D || key == 0x2E || key >= 0x70 && key <= 0x87);
     }
 }
@@ -24,6 +24,7 @@ sealed class AnalysisSchedule
     const int QuietMilliseconds = 500;
     AnalysisInput lastInput;
     bool boundaryKeyPending;
+    bool pendingEdit;
     bool scheduled;
     long dueAt;
 
@@ -39,23 +40,30 @@ sealed class AnalysisSchedule
         {
             lastInput = input;
             boundaryKeyPending = input != null && input.IsBoundary;
-            if (boundaryKeyPending)
-            {
-                scheduled = true;
-                dueAt = now + QuietMilliseconds;
-            }
+            if (boundaryKeyPending) FinishWord(now);
         }
 
         if (previous == current) return false;
+        pendingEdit = true;
         scheduled = previous == null || boundaryKeyPending || EndsWithBoundary(previous, current);
         dueAt = now + QuietMilliseconds;
         return true;
+    }
+
+    // Navigation can repeat while a key is held or focus stays outside the editor.
+    // Only a text change should reset an existing deadline.
+    public void FinishWord(long now)
+    {
+        if (!pendingEdit || scheduled) return;
+        scheduled = true;
+        dueAt = now + QuietMilliseconds;
     }
 
     public bool IsDue(long now) { return scheduled && now >= dueAt; }
 
     public void MarkRequested()
     {
+        pendingEdit = false;
         scheduled = false;
         boundaryKeyPending = false;
     }

@@ -545,7 +545,7 @@ sealed class ViewportNavigation : IDisposable
                 if (target == designer || GetAncestor(target, RootOwner) == designer || target == overlay)
                 {
                     if (type == LeftDown || type == RightDown || type == MiddleDown)
-                        lastInput = new AnalysisInput(false);
+                        lastInput = new AnalysisInput(true);
                     if (type == LeftDown)
                     {
                         var text = editorClickArea;

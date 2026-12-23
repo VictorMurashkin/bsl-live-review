@@ -480,6 +480,7 @@ sealed class LivePreview : Form
                 lastReadInput = input;
             }
             ObserveText(current, input);
+            if (!designerActive || !focused) analysisSchedule.FinishWord(clock.ElapsedMilliseconds);
             if (!awaitingReport && !awaitingOutline && !awaitingCommand && !applyingChange && !ReadingOccurrences &&
                 requested != revision && analysisSchedule.IsDue(clock.ElapsedMilliseconds))
             {

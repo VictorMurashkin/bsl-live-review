@@ -60,6 +60,34 @@ static class AnalysisScheduleTest
         Require(AnalysisInput.IsBoundaryKey('A', true, true, false), "A Ctrl+Alt shortcut finishes input.");
         Require(AnalysisInput.IsBoundaryKey(0x2D, false, false, true), "Shift+Insert finishes input.");
         Require(!AnalysisInput.IsBoundaryKey('A', false, false, true), "Shift+letter inputs text.");
+        foreach (int key in new[] { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28 })
+            Require(AnalysisInput.IsBoundaryKey(key, false, false, false), "Navigation ends a word: " + key);
+
+        const string before = "Контрагент";
+        const string after = "Контрагент2";
+        schedule.Reset(null);
+        schedule.Observe(before, before, new AnalysisInput(true), 0);
+        Require(!schedule.IsDue(1000), "Clicks without changes never schedule a report.");
+        schedule.Observe(before, after, new AnalysisInput(false), 1100);
+        Require(!schedule.IsDue(5000), "A digit alone must not start analysis.");
+        schedule.Observe(after, after, new AnalysisInput(true), 5100);
+        schedule.Observe(after, after, new AnalysisInput(true), 5450);
+        Require(!schedule.IsDue(5599) && schedule.IsDue(5600), "More navigation must not postpone pending analysis.");
+        schedule.MarkRequested();
+        schedule.Observe(after, after, new AnalysisInput(true), 6000);
+        Require(!schedule.IsDue(7100), "No repeat after dispatch.");
+        schedule.Observe(before, after, new AnalysisInput(false), 7200);
+        schedule.FinishWord(7300);
+        schedule.FinishWord(7700);
+        Require(!schedule.IsDue(7799) && schedule.IsDue(7800), "Focus loss schedules just once.");
+        schedule.MarkRequested();
+        schedule.FinishWord(8000);
+        Require(!schedule.IsDue(9100), "Focus loss with clean text is idle.");
+        schedule.Observe(before, after, new AnalysisInput(true), 9200);
+        Require(schedule.IsDue(9700), "A click can coincide with the first read of the digit.");
+        schedule.Reset(null);
+        schedule.FinishWord(9900);
+        Require(!schedule.IsDue(11000), "Switching modules clears pending edits.");
         Console.WriteLine("Analysis waits for word boundaries and non-text commands.");
     }
 
