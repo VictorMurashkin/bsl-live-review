@@ -26,7 +26,7 @@ sealed class ModuleChange
     internal readonly string Before;
     internal readonly string After;
 
-    ModuleChange(int start, int end, string before, string after)
+    internal ModuleChange(int start, int end, string before, string after)
     {
         Start = start;
         End = end;
@@ -88,12 +88,59 @@ sealed class PreviewDifferences
     internal readonly bool[] Before, After;
     internal readonly List<Tuple<int, int>> Starts = new List<Tuple<int, int>>();
 
-    internal PreviewDifferences(string before, string after)
+    internal readonly bool[] OldChars, NewChars;
+
+    static void MarkCharacters(string a, string b, bool[] left, bool[] right, int x, int y)
+    {
+        int start = 0, m = a.Length, n = b.Length;
+        while (start < m && start < n && a[start] == b[start]) start++;
+        while (m > start && n > start && a[m-1] == b[n-1]) { m--; n--; }
+        for (int i = start; i < m; i++) left[x+i] = true;
+        for (int j = start; j < n; j++) right[y+j] = true;
+        // Bound memory for very long query strings and generated code.
+        if (m > start && n > start && (long)(m-start)*(n-start) <= 16384)
+        {
+            var lengths = new int[m-start+1,n-start+1];
+            for (int i = m-1; i >= start; i--)
+                for (int j = n-1; j >= start; j--)
+                    lengths[i-start,j-start] = a[i] == b[j] ? lengths[i-start+1,j-start+1]+1 :
+                        Math.Max(lengths[i-start+1,j-start], lengths[i-start,j-start+1]);
+            for (int i = start, j = start; i < m && j < n;)
+                if (a[i] == b[j]) { left[x+i++] = false; right[y+j++] = false; }
+                else if (lengths[i-start+1,j-start] > lengths[i-start,j-start+1]) i++;
+                else j++;
+        }
+        foreach (var side in new[] { Tuple.Create(a, left, x), Tuple.Create(b, right, y) })
+            for (int k = 1; k < side.Item1.Length; k++)
+                if (char.IsSurrogatePair(side.Item1, k-1))
+                {
+                    int at = side.Item3+k;
+                    side.Item2[at] = side.Item2[at-1] = side.Item2[at] || side.Item2[at-1];
+                }
+    }
+
+    internal PreviewDifferences(string before, string after, bool aligned = false)
     {
         var oldLines = before.Split('\n');
         var newLines = after.Split('\n');
+        OldChars = new bool[before.Length];
+        NewChars = new bool[after.Length];
+        var oldStarts = ModuleText.LineOffsets(before);
+        var newStarts = ModuleText.LineOffsets(after);
         Before = new bool[oldLines.Length];
         After = new bool[newLines.Length];
+        if (aligned)
+        {
+            for (int i = 0; i < newLines.Length; i++)
+            {
+                if (oldLines[i] == newLines[i]) continue;
+                Before[i] = oldLines[i].Length != 0;
+                After[i] = newLines[i].Length != 0;
+                if (Before[i] && After[i])
+                    MarkCharacters(oldLines[i], newLines[i], OldChars, NewChars, oldStarts[i], newStarts[i]);
+            }
+            return;
+        }
         var map = RemarkBaseline.Align(oldLines, newLines);
         int oldStart = 0, newStart = 0, oldOffset = 0, newOffset = 0;
         for (int next = 0; next <= newLines.Length; next++)
@@ -102,6 +149,9 @@ sealed class PreviewDifferences
             if (next < newLines.Length && (old < 0 || oldLines[old] != newLines[next])) continue;
             if (oldStart < old || newStart < next)
                 Starts.Add(Tuple.Create(Math.Min(oldOffset, before.Length), Math.Min(newOffset, after.Length)));
+            for (int k = 0; k < Math.Min(old - oldStart, next - newStart); k++)
+                MarkCharacters(oldLines[oldStart+k], newLines[newStart+k], OldChars, NewChars,
+                    oldStarts[oldStart+k], newStarts[newStart+k]);
             while (oldStart < old)
             {
                 Before[oldStart] = true;
@@ -116,6 +166,46 @@ sealed class PreviewDifferences
             oldOffset += oldLines[oldStart++].Length + 1;
             newOffset += newLines[newStart++].Length + 1;
         }
+    }
+}
+
+sealed class CommentTask
+{
+    internal int Rgb;
+    internal string Kind, Description;
+    internal Span Range;
+
+    internal static CommentTask[] Find(string source, CommentTag[] settings = null)
+    {
+        var tags = (settings ?? CommentTag.Defaults()).Where(t => t.Enabled)
+            .ToDictionary(t => t.Name, StringComparer.InvariantCultureIgnoreCase);
+        if (tags.Count == 0) return new CommentTask[0];
+        string pattern = string.Join("|", tags.Keys.OrderByDescending(k => k.Length).Select(Regex.Escape));
+        var marker = new Regex(@"(?<!\w)(?:" + pattern + @")(?!\w)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var result = new List<CommentTask>();
+        var lines = ModuleText.LineOffsets(source);
+        // Tokenize from the start: // inside a multiline BSL string belongs to the string.
+        foreach (Match token in ModuleText.FormattingTokens.Matches(source))
+        {
+            if (token.Length < 3 || source[token.Index] != '/' || source[token.Index + 1] != '/') continue;
+            string comment = token.Value;
+            for (var mark = marker.Match(comment, 2); mark.Success;)
+            {
+                var next = mark.NextMatch();
+                int start = token.Index + mark.Index;
+                int end = mark.Index + mark.Length;
+                string text = comment.Substring(end, (next.Success ? next.Index : comment.Length) - end);
+                result.Add(new CommentTask {
+                    Kind = tags[mark.Value].Name, Rgb = tags[mark.Value].Rgb,
+                    Description = text.Trim().TrimStart(':').TrimStart(),
+                    Range = new Span { start = ModuleText.PositionAt(lines, start),
+                        end = ModuleText.PositionAt(lines, start + mark.Length) }
+                });
+                mark = next;
+            }
+        }
+        return result.ToArray();
     }
 }
 

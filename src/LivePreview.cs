@@ -100,6 +100,9 @@ sealed class LivePreview : Form
     RemarkBaseline remarkBaseline;
     NewRemarks newRemarks;
     List<Marker> markers = new List<Marker>();
+    Dictionary<Rectangle, LineChange> lineMarks = new Dictionary<Rectangle, LineChange>();
+    readonly Dictionary<int, Rectangle> blankRows = new Dictionary<int, Rectangle>();
+    Rectangle blankClip;
     Rectangle[] occurrenceBoxes = new Rectangle[0];
     Marker[] hovered = new Marker[0];
     string frame;
@@ -218,7 +221,7 @@ sealed class LivePreview : Form
             var window = Handle;
             paintGate = new ViewportPaintGate(() => clock.ElapsedMilliseconds,
                 alpha => ViewportNavigation.SetLayeredWindowAttributes(window, 0xFF00FF, alpha, 3));
-            navigation = new ViewportNavigation(designer, window, paintGate, Log, QueueFormatSelection, QueueSignature, QueueQueryParameters);
+            navigation = new ViewportNavigation(designer, window, paintGate, Log, QueueEditorShortcut);
             timer.Start();
             Log("Designer window=" + designer + " pid=" + target.Pid + " platform=" + target.Version);
         };
@@ -277,10 +280,23 @@ sealed class LivePreview : Form
         }
     }
 
-    internal void RememberRemarks()
+    internal RemarkBaseline Baseline { get { return remarkBaseline; } }
+
+    internal async Task WaitForEditor()
     {
-        if (report == null) throw ChangedModule();
-        CurrentDocument(revision, snapshot);
+        // Returning focus from the assistant to another UI thread is asynchronous.
+        for (int i = 0; i < 10 && GetForegroundWindow() != designer; i++)
+            await Task.Delay(15);
+        if (IsDisposed || GetForegroundWindow() != designer) throw ChangedModule();
+    }
+
+    internal async Task RememberRemarks()
+    {
+        var expected = report;
+        if (expected == null) throw ChangedModule();
+        await WaitForEditor();
+        if (expected != report) throw ChangedModule();
+        CurrentDocument(expected.revision, snapshot);
         remarkBaseline = new RemarkBaseline(snapshot, report.diagnostics);
         newRemarks = NewRemarks.Empty;
         ClearFrame();
@@ -298,7 +314,9 @@ sealed class LivePreview : Form
     {
         remarkBaseline = null;
         newRemarks = null;
-        ShowOnlyNewRemarks(false);
+        OnlyNewRemarks = false;
+        lineMarks.Clear();
+        ClearFrame();
     }
 
     AutomationElement FindEditor()
@@ -646,6 +664,18 @@ sealed class LivePreview : Form
         return ReadSelection(document, new FrameRead(paintGate, epoch));
     }
 
+    internal ModuleSelection ReportSnapshot()
+    {
+        return new ModuleSelection(revision, snapshot, null);
+    }
+
+    internal async Task<bool> NavigateToSnapshot(ModuleSelection module, Span range, string kind)
+    {
+        await WaitForEditor();
+        return !IsDisposed && module.Revision == revision && ReferenceEquals(module.Source, snapshot) &&
+            NavigateToRange(range, null, null, kind);
+    }
+
     internal ModuleSelection CaptureModule()
     {
         if (report == null) throw ChangedModule();
@@ -792,24 +822,9 @@ sealed class LivePreview : Form
 
     internal void ActivatePreviewDialog(IntPtr dialog) { navigation.ActivatePreviewDialog(dialog); }
 
-    enum EditorCommand { Format, Signature, QueryParameters }
+    internal event Action CompareRequested;
 
-    void QueueQueryParameters()
-    {
-        QueueEditorShortcut(EditorCommand.QueryParameters, DateTimeOffset.UtcNow);
-    }
-
-    void QueueSignature()
-    {
-        QueueEditorShortcut(EditorCommand.Signature, DateTimeOffset.UtcNow);
-    }
-
-    void QueueFormatSelection(DateTimeOffset requestedAt)
-    {
-        QueueEditorShortcut(EditorCommand.Format, requestedAt);
-    }
-
-    void QueueEditorShortcut(EditorCommand command, DateTimeOffset requestedAt)
+    void QueueEditorShortcut(EditorCommand command, DateTimeOffset requestedAt, bool alt)
     {
         bool format = command == EditorCommand.Format;
         if (System.Threading.Interlocked.Exchange(ref shortcutPending, 1) != 0) return;
@@ -822,14 +837,14 @@ sealed class LivePreview : Form
             {
                 try
                 {
-                    if (format)
+                    if (alt)
                     {
-                        LogFormatTiming("released=" + requestedAt.ToString("O"));
+                        if (format) LogFormatTiming("released=" + requestedAt.ToString("O"));
                         // Allow the native menu to handle Alt release.
                         await Task.Delay(15);
                     }
-                    if (!CanFormatShortcut(requestedEditor) || input != navigation.CaretInput) return;
-                    if (format && !EditorHasFocus())
+                    if (!CanRunEditorShortcut(requestedEditor) || input != navigation.CaretInput) return;
+                    if (alt && !EditorHasFocus())
                     {
                         var active = FindEditor();
                         if (active != null && !Equals(active, requestedEditor)) return;
@@ -842,7 +857,7 @@ sealed class LivePreview : Form
                     {
                         if (clock.ElapsedMilliseconds >= deadline) return;
                         await Task.Delay(15);
-                        if (!CanFormatShortcut(requestedEditor) || input != navigation.CaretInput) return;
+                        if (!CanRunEditorShortcut(requestedEditor) || input != navigation.CaretInput) return;
                     }
                     var read = new FrameRead(paintGate, epoch);
                     var document = provider.DocumentRange;
@@ -857,7 +872,7 @@ sealed class LivePreview : Form
                         while (awaitingReport || awaitingOutline || ReadingOccurrences)
                         {
                             await (awaitingReport ? pendingAnalysis : awaitingOutline ? pendingOutline : pendingOccurrences);
-                            if (!CanFormatShortcut(requestedEditor) || revision != selection.Revision ||
+                            if (!CanRunEditorShortcut(requestedEditor) || revision != selection.Revision ||
                                 input != navigation.CaretInput) return;
                         }
                         if (report == null)
@@ -866,11 +881,16 @@ sealed class LivePreview : Form
                             BeginAnalysis();
                             await pendingAnalysis;
                         }
-                        if (!CanFormatShortcut(requestedEditor) || input != navigation.CaretInput || report == null) return;
+                        if (!CanRunEditorShortcut(requestedEditor) || input != navigation.CaretInput || report == null) return;
                         ValidateSelection(selection);
                     }
-                    if (!CanFormatShortcut(requestedEditor) || input != navigation.CaretInput || report == null) return;
+                    if (!CanRunEditorShortcut(requestedEditor) || input != navigation.CaretInput || report == null) return;
                     if (!EditorHasFocus() || revision != selection.Revision) return;
+                    if (command == EditorCommand.Compare)
+                    {
+                        if (CompareRequested != null) CompareRequested();
+                        return;
+                    }
                     var dispatch = format ? FormatSelectionRequested :
                         command == EditorCommand.QueryParameters ? QueryParametersRequested : SignatureRequested;
                     if (format) LogFormatTiming("editor ready");
@@ -890,7 +910,7 @@ sealed class LivePreview : Form
         }
     }
 
-    bool CanFormatShortcut(AutomationElement expected)
+    bool CanRunEditorShortcut(AutomationElement expected)
     {
         return !IsDisposed && expected != null && Equals(editor, expected) && provider != null && !awaitingCommand && !applyingChange &&
             !DiagnosticsPopupVisible && GetForegroundWindow() == designer;
@@ -1157,6 +1177,7 @@ sealed class LivePreview : Form
         if (rangeEpoch != epoch || rangeRevision != revision || rangeProvider != provider)
         {
             markerRanges.Clear();
+            blankRows.Clear();
             viewportOffsets.Clear();
             lineEnds.Clear();
             if (rangeRevision != revision) frameLines = ModuleText.LineOffsets(snapshot);
@@ -1240,18 +1261,37 @@ sealed class LivePreview : Form
             }
         }
 
+        var nextLines = new Dictionary<Rectangle, LineChange>();
+        if (newRemarks != null && newRemarks.Lines.Count != 0)
+        {
+            if (blankClip != clip) { blankRows.Clear(); blankClip = clip; }
+            foreach (var pair in newRemarks.Lines)
+            {
+                int line = pair.Key;
+                int start = lineOffsets[line];
+                int end = line + 1 < lineOffsets.Length ? lineOffsets[line + 1] : snapshot.Length;
+                if (useViewport && (start > viewportEnd || (end <= viewportStart && start != end))) continue;
+                if (!useViewport && visible.Length != 0 &&
+                    !visible.Any(v => start <= v.End && (end > v.Start || start == end))) continue;
+                var bounds = LineMarkBounds(read, document, clip, start, end);
+                if (!bounds.IsEmpty) nextLines[bounds] = pair.Value;
+            }
+        }
+
         var underCursor = next.Where(item => designerActive && item.Bounds.Contains(Cursor.Position))
             .GroupBy(item => item.Diagnostic).Select(group => group.First()).ToArray();
         if (!paintGate.IsCurrent(epoch)) return;
         navigation.SetEditorClickArea(new EditorClickArea(surface, DeviceDpi, epoch));
         var key = epoch + "|" + revision + "|" + clip + "|" + string.Join(";", next.Select(item => item.Bounds + item.Diagnostic.code + item.Label))
             + "|" + string.Join(";", underCursor.Select(item => next.IndexOf(item))) + "|" + string.Join(";", nextOccurrences);
+        if (nextLines.Count > 0) key += "|" + string.Join(";", nextLines);
         if (frame == key) return;
         frame = key;
         markers = next;
         occurrenceBoxes = nextOccurrences.ToArray();
+        lineMarks = nextLines;
         hovered = underCursor;
-        bool hasMarks = markers.Count > 0 || occurrenceBoxes.Length > 0;
+        bool hasMarks = markers.Count > 0 || occurrenceBoxes.Length > 0 || lineMarks.Count > 0;
         pendingEpoch = hasMarks ? epoch : -1;
         if (!hasMarks) { if (Visible) Hide(); return; }
         if (Bounds != clip) Bounds = clip;
@@ -1260,19 +1300,89 @@ sealed class LivePreview : Form
         Invalidate();
         Log("frame r" + revision + " marks=" + markers.Count + " hover=" + hovered.Length
             + " labels=" + next.Count(m => !m.Label.IsEmpty) + " candidates=" + candidates + " layoutMs=" + (clock.ElapsedMilliseconds - layoutStart)
-            + " viewport=" + epoch + " occurrences=" + occurrenceBoxes.Length);
+            + " viewport=" + epoch + " occurrences=" + occurrenceBoxes.Length + " changes=" + lineMarks.Count);
+    }
+
+    internal static Rectangle LineMarkBox(int left, int top, int height, int dpi)
+    {
+        return new Rectangle(left, top, Math.Max(1, (16 * dpi + 48) / 96), height);
+    }
+
+    internal static void PaintLineMark(Graphics graphics, Rectangle box, LineChange change)
+    {
+        if ((change & LineChange.Added) != 0) graphics.FillRectangle(Brushes.LightGreen, box);
+        if ((change & LineChange.Modified) != 0) graphics.FillRectangle(Brushes.DodgerBlue, box);
+        int thickness = Math.Min(box.Height, Math.Max(2, (box.Width * 3 + 8) / 16));
+        if ((change & LineChange.DeletedBefore) != 0)
+            graphics.FillRectangle(Brushes.Crimson, box.Left, box.Top, box.Width, thickness);
+        if ((change & LineChange.DeletedAfter) != 0)
+            graphics.FillRectangle(Brushes.Crimson, box.Left, box.Bottom - thickness, box.Width, thickness);
+    }
+
+    Rectangle LineMarkBounds(FrameRead read, TextPatternRange document, Rectangle clip, int start, int end)
+    {
+        if (end > start && snapshot[end - 1] == '\n') end--;
+        if (end > start && snapshot[end - 1] == '\r') end--;
+        var range = CachedRange(read, document, start, end);
+        if (range == null) return Rectangle.Empty;
+        foreach (var rect in read.Get(range.GetBoundingRectangles))
+        {
+            if (rect.IsEmpty || rect.Height < 3 || rect.Top < clip.Top || rect.Bottom > clip.Bottom) continue;
+            var box = LineMarkBox(clip.Left, (int)rect.Top, (int)rect.Height, DeviceDpi);
+            if (IsEditorAt(editor, box.Left + box.Width / 2, box.Top + box.Height / 2, read)) return box;
+        }
+        if (start != end) return Rectangle.Empty;
+
+        // Empty rows may expose no bounding rectangle. Locate the vertical interval
+        // whose hit test returns this exact insertion point. Folded rows have none.
+        Rectangle blank;
+        if (!blankRows.TryGetValue(start, out blank))
+        {
+            try
+            {
+                int top = RowEdge(read, clip, range, false);
+                int bottom = RowEdge(read, clip, range, true);
+                int height = Math.Min(bottom - top, Math.Max(12, DeviceDpi / 5));
+                blank = height < 3 ? Rectangle.Empty : LineMarkBox(clip.Left, top, height, DeviceDpi);
+                blankRows[start] = blank;
+            }
+            catch (ArgumentException) { return Rectangle.Empty; }
+            catch (InvalidOperationException) { return Rectangle.Empty; }
+        }
+        return !blank.IsEmpty && IsEditorAt(editor, blank.Left + blank.Width / 2, blank.Top + blank.Height / 2, read)
+            ? blank : Rectangle.Empty;
+    }
+
+    int RowEdge(FrameRead read, Rectangle clip, TextPatternRange target, bool bottom)
+    {
+        int low = clip.Top, high = clip.Bottom;
+        while (low < high)
+        {
+            int y = low + (high - low) / 2;
+            var point = new System.Windows.Point(clip.Left + Math.Min(32, clip.Width / 2), y);
+            var hit = read.Get(() => provider.RangeFromPoint(point));
+            if (hit == null) return clip.Bottom;
+            int order = read.Get(() => hit.CompareEndpoints(TextPatternRangeEndpoint.Start, target, TextPatternRangeEndpoint.Start));
+            if (order < 0 || (bottom && order == 0)) low = y + 1;
+            else high = y;
+        }
+        return low;
+    }
+
+    TextPatternRange CachedRange(FrameRead read, TextPatternRange document, int start, int end)
+    {
+        var key = Tuple.Create(start, end);
+        TextPatternRange range;
+        if (markerRanges.TryGetValue(key, out range)) return range;
+        range = DiagnosticRange(read, document, start, end);
+        if (range != null) markerRanges[key] = range;
+        return range;
     }
 
     IEnumerable<Rectangle> EditorBoxes(FrameRead read, TextPatternRange document, Rectangle clip, int start, int end)
     {
-        var key = Tuple.Create(start, end);
-        TextPatternRange range;
-        if (!markerRanges.TryGetValue(key, out range))
-        {
-            range = DiagnosticRange(read, document, start, end);
-            if (range == null) yield break;
-            markerRanges[key] = range;
-        }
+        var range = CachedRange(read, document, start, end);
+        if (range == null) yield break;
         foreach (var rect in read.Get(range.GetBoundingRectangles))
         {
             var box = Rectangle.Intersect(clip, Rectangle.FromLTRB(
@@ -1333,6 +1443,12 @@ sealed class LivePreview : Form
             using (var pen = new Pen(Color.Teal))
                 foreach (var box in occurrenceBoxes)
                     e.Graphics.DrawRectangle(pen, box.Left - Left, box.Top - Top, box.Width - 1, box.Height - 1);
+        }
+        foreach (var pair in lineMarks)
+        {
+            var box = pair.Key;
+            box.Offset(-Left, -Top);
+            PaintLineMark(e.Graphics, box, pair.Value);
         }
         paintedLabels = 0;
         foreach (var mark in markers)

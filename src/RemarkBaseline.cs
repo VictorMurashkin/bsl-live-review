@@ -3,14 +3,20 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 
+[Flags]
+enum LineChange { Added = 1, Modified = 2, DeletedBefore = 4, DeletedAfter = 8 }
+
 sealed class NewRemarks
 {
     internal static readonly NewRemarks Empty = new NewRemarks(new Diagnostic[0], null);
     internal readonly Diagnostic[] Items;
+    internal readonly Dictionary<int, LineChange> Lines;
     readonly Dictionary<Diagnostic, HashSet<TypoDisplaySpan.Span>> typoSpans;
 
-    internal NewRemarks(Diagnostic[] items, Dictionary<Diagnostic, HashSet<TypoDisplaySpan.Span>> typoSpans)
+    internal NewRemarks(Diagnostic[] items, Dictionary<Diagnostic, HashSet<TypoDisplaySpan.Span>> typoSpans,
+        Dictionary<int, LineChange> lines = null)
     {
+        Lines = lines ?? new Dictionary<int, LineChange>();
         Items = items;
         this.typoSpans = typoSpans;
     }
@@ -25,6 +31,7 @@ sealed class NewRemarks
 sealed class RemarkBaseline
 {
     readonly string source;
+    internal string Source { get { return source; } }
     readonly string[] lines;
     readonly int[] offsets;
     readonly Dictionary<Tuple<int, int, string, string, string, string>, int> original;
@@ -32,7 +39,7 @@ sealed class RemarkBaseline
     internal RemarkBaseline(string source, Diagnostic[] diagnostics)
     {
         this.source = source;
-        lines = source.Split('\n');
+        lines = SplitLines(source);
         offsets = ModuleText.LineOffsets(source);
         original = new Dictionary<Tuple<int, int, string, string, string, string>, int>();
         var expandedTypos = new HashSet<Tuple<int, int, string, string, string, string>>();
@@ -52,13 +59,102 @@ sealed class RemarkBaseline
         }
     }
 
+    static string[] SplitLines(string text)
+    {
+        return text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+    }
+
+    // Use the same alignment as the diagnostics. Within an unmatched block pair
+    // replacements first, then mark surplus rows or the edge of a deletion.
+    Dictionary<int, LineChange> ChangedLines(string[] current, int[] map)
+    {
+        var changes = new Dictionary<int, LineChange>();
+        int before = source.Length == 0 ? 0 : lines.Length;
+        int after = current.Length == 1 && current[0].Length == 0 ? 0 : current.Length;
+        int oldStart = 0, newStart = 0;
+        for (int i = 0; i <= after; i++)
+        {
+            int old = i == after ? before : map[i];
+            if (i < after && (old < 0 || old >= before)) continue;
+            int paired = Math.Min(old - oldStart, i - newStart);
+            for (int j = newStart; j < i; j++)
+                changes[j] = j - newStart < paired ? LineChange.Modified : LineChange.Added;
+            if (old - oldStart > paired)
+            {
+                bool atEnd = i == after && after > 0;
+                int anchor = atEnd ? i - 1 : i;
+                LineChange existing;
+                changes.TryGetValue(anchor, out existing);
+                changes[anchor] = existing | (atEnd ? LineChange.DeletedAfter : LineChange.DeletedBefore);
+            }
+            if (i < after && current[i] != lines[old]) changes[i] = LineChange.Modified;
+            oldStart = old + 1;
+            newStart = i + 1;
+        }
+        return changes;
+    }
+
+    // Use the gutter's alignment. Each choice is relative to the same current snapshot.
+    internal EditPreviewItem[] Reversions(string text)
+    {
+        if (source == text) return new EditPreviewItem[0];
+        var current = SplitLines(text);
+        var previous = lines;
+        var map = Align(previous, current);
+        var starts = ModuleText.LineOffsets(text);
+        string newline = text.Contains("\r\n") || (!text.Contains("\n") && source.Contains("\r\n")) ? "\r\n" : "\n";
+        var result = new List<EditPreviewItem>();
+        int old = 0, row = 0;
+        for (int anchor = 0; anchor <= current.Length; anchor++)
+        {
+            int match = anchor == current.Length ? previous.Length : map[anchor];
+            if (match < 0) continue;
+            // Include the anchor itself: Align also pairs edited lines.
+            while (row < anchor || old < match)
+            {
+                if (row < anchor && old < match)
+                    AddReplacement(result, current, starts, row++, previous[old++]);
+                else if (row < anchor)
+                {
+                    int start = starts[row], end = text.Length;
+                    if (row + 1 < current.Length) end = starts[row + 1];
+                    else if (row > 0) start = starts[row - 1] + current[row - 1].Length;
+                    result.Add(new EditPreviewItem("Удалить добавленную строку " + (row + 1),
+                        new ModuleChange(start, end, text.Substring(start, end - start), "")));
+                    row++;
+                }
+                else
+                {
+                    bool append = row == current.Length;
+                    int at = append ? text.Length : starts[row];
+                    string value = append ? newline + previous[old] : previous[old] + newline;
+                    result.Add(new EditPreviewItem("Восстановить удалённую строку " + (old + 1) + " исходного текста",
+                        new ModuleChange(at, at, "", value)));
+                    old++;
+                }
+            }
+            if (anchor < current.Length)
+                AddReplacement(result, current, starts, row++, previous[old++]);
+        }
+        return result.ToArray();
+    }
+
+    static void AddReplacement(List<EditPreviewItem> result, string[] current, int[] starts, int row, string value)
+    {
+        if (current[row] == value) return;
+        result.Add(new EditPreviewItem("Вернуть исходный текст строки " + (row + 1),
+            new ModuleChange(starts[row], starts[row] + current[row].Length, current[row], value)));
+    }
+
     internal NewRemarks FindNew(string text, Diagnostic[] diagnostics)
     {
-        if (diagnostics.Length == 0) return NewRemarks.Empty;
         bool unchanged = string.Equals(source, text, StringComparison.Ordinal);
-        var current = unchanged ? lines : text.Split('\n');
-        var currentOffsets = unchanged ? offsets : ModuleText.LineOffsets(text);
+        var current = unchanged ? lines : SplitLines(text);
         var map = unchanged ? null : Align(lines, current);
+        var changes = unchanged ? null : ChangedLines(current, map);
+        if (diagnostics.Length == 0)
+            return unchanged ? NewRemarks.Empty : new NewRemarks(diagnostics, null, changes);
+        var currentOffsets = unchanged ? offsets : ModuleText.LineOffsets(text);
         var available = new Dictionary<Tuple<int, int, string, string, string, string>, int>(original);
         var expandedTypos = new HashSet<Tuple<int, int, string, string, string, string>>();
         var added = new List<Diagnostic>();
@@ -94,7 +190,7 @@ sealed class RemarkBaseline
             }
             if (isNew) added.Add(item);
         }
-        return new NewRemarks(added.ToArray(), selected);
+        return new NewRemarks(added.ToArray(), selected, changes);
     }
 
     static void GetOffsets(string text, int[] lineOffsets, Diagnostic item, out int start, out int end)

@@ -6,6 +6,28 @@ using System.Threading;
 
 static class LspClientProbe
 {
+    static void CheckParseRanges(BslLanguageClient client)
+    {
+        const string prefix = "Запрос = Новый Запрос;\r\nЗапрос.Текст = \"ВЫБРАТЬ &Дата\";\r\n" +
+            "Запрос.УстановитьПараметр(\"Дата\", Дата);\r\n";
+        string[] tails = { "Привет", "Привет\r\n", "Привет();", "Привет\r\nСообщить(1);",
+            "Если Тогда\r\nКонецЕсли;", "Привет = ", "Если Истина Тогда\r\nСообщить(1);", "Привет;" };
+        string[] expected = { "Привет", "Привет", null, "Сообщить", "Тогда", "=", "Если", ";" };
+        for (int i = 0; i < tails.Length; i++)
+        {
+            string text = prefix + tails[i];
+            var errors = client.Analyze(3 + i, text).diagnostics.Where(d => d.code == "ParseError").ToArray();
+            if (expected[i] == null && errors.Length == 0) continue;
+            int line = i == 3 ? 4 : 3;
+            int column = expected[i] == null ? -1 : text.Split('\n')[line].IndexOf(expected[i], StringComparison.Ordinal);
+            if (errors.Length != 1 || expected[i] == null || errors[0].range.start.line != line ||
+                errors[0].range.end.line != line || errors[0].range.start.character != column ||
+                errors[0].range.end.character != column + expected[i].Length)
+                throw new InvalidOperationException("Unexpected ParseError range in case " + (i + 1));
+        }
+        Console.WriteLine("Eight ParseError cases passed.");
+    }
+
     static int Main(string[] args)
     {
         string typoExplanation = BslLanguageClient.ReadExplanation(args[1], "Typo");
@@ -88,6 +110,7 @@ static class LspClientProbe
                 && first.diagnostics.Any(item => item.code == "DeprecatedMessage")
                 && second.diagnostics.Any(item => item.code == "DeprecatedMessage"))
             {
+                if (args.Contains("--parse-ranges")) CheckParseRanges(client);
                 Console.WriteLine("LSP initialized before opening a module. The same JVM analyzed two revisions with Typo.");
                 return 0;
             }

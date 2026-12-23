@@ -22,7 +22,7 @@
 
 Для упаковки нужен WiX 5.0.2. Положите следующие файлы в `runtime` или передайте путь к ним через `-DependencyDirectory`.
 
-- `bsl-language-server-1.0.7-preview.1-spring-layout.zip` содержит запускаемый JAR и 203 библиотеки. Его можно подготовить из Portable ZIP этого выпуска по инструкции ниже.
+- `bsl-language-server-1.0.7-spring-layout.zip` содержит запускаемый JAR и 203 библиотеки. Его можно собрать по инструкции ниже.
 - `BslLiveReview-third-party-sources.zip` и `OpenJDK25U-jdk-sources_25.0.5.1_2.tar.gz` находятся рядом с MSI и Portable ZIP на странице выпуска.
 - `OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.zip` доступен на странице [Temurin 25.0.5.1+2](https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1%2B2). Если оба архива Java лежат отдельно от остальных зависимостей, передайте их папку через `-JavaDependencyDirectory`.
 
@@ -59,12 +59,13 @@ $out = ".\runtime\release-alpha" + ($version.Split('.')[-1])
 
 ## Как получить архив для упаковки [BSL LS](https://github.com/1c-syntax/bsl-language-server)
 
-Распакуйте Portable ZIP этого выпуска в `runtime\layout-input`. Скопируйте запускаемый JAR и папку `lib` в отдельный ZIP командой из корня проекта.
+Используйте [1.0.7](https://github.com/1c-syntax/bsl-language-server/releases/tag/v1.0.7) и архив исходников зависимостей с SHA-256 `8d11e5e76c1cdf6ec717b35611a37a661833a490ca302761436d2abb1f1e5a05`. Внутри него находится `bsl-language-server-1.0.7-source.zip` на основе коммита `f377f95aefa16a4cf0e4d9af5b1c83800366bebc`. Нужны Python 3.11+ и JDK 25 с командой `javac` в PATH. Выходной ZIP не должен существовать.
 
 ~~~powershell
-$version = (Get-Content .\VERSION -Raw).Trim()
-$payload = ".\runtime\layout-input\BSL Live Review $version"
-Compress-Archive -LiteralPath (Join-Path $payload 'bsl-language-server-1.0.7-exec.jar'), (Join-Path $payload 'lib') -DestinationPath '.\runtime\bsl-language-server-1.0.7-preview.1-spring-layout.zip'
+.\scripts\Get-Dependencies.ps1
+$source = '.\runtime\BslLiveReview-third-party-sources.zip'
+python .\scripts\Prepare-ReleaseLayout.py --server-jar .\runtime\bsl-language-server-1.0.7-exec.jar --source-set $source --jdk-bin (Split-Path (Get-Command javac).Source) --output .\runtime\bsl-language-server-1.0.7-spring-layout.zip
+python .\scripts\Generate-DiagnosticCatalog.py $source .\src\DiagnosticRules.json
 ~~~
 
-При упаковке скрипт сверяет контрольные суммы JAR и каждой библиотеки. Скрипт `Prepare-ReleaseLayout.py` нужен для подготовки такого архива из исходного монолитного JAR [BSL LS](https://github.com/1c-syntax/bsl-language-server). Он принимает `--server-jar`, `--source-set` с архивом исходников зависимостей, `--jdk-bin` с папкой `bin` JDK и путь к выходному файлу `--output`. Для обычной проверки из исходников достаточно команды `Get-Dependencies.ps1` из предыдущего раздела.
+В поставке две локальные правки сервера. Для английской орфографии в `JLanguageToolPool.java` отключён разбор фраз. Иначе без трёх моделей OpenNLP 1.5 английский словарь не находит опечатки. В `ParseErrorDiagnostic.java` исправлена позиция ошибки в конце модуля. [Патч](../scripts/ParseErrorDiagnostic.patch) уже применён в архиве исходников. Скрипт компилирует оба класса из приложенных исходников, исключает модели из пути загрузки Java, собирает XMLPull 1.2.0 и удаляет модель ранжирования исправлений из language-en. Затем он сверяет SHA-256 запускаемого JAR и всех 203 библиотек. Каталог настроек содержит 186 правил. Справку и лицензию сервера упаковщик извлекает из того же архива исходников.

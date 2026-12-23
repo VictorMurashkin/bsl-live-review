@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 def generate(bundle_path):
     with ZipFile(bundle_path) as bundle:
-        with ZipFile(BytesIO(bundle.read("bsl-language-server-1.0.7-preview.1-source.zip"))) as source:
+        with ZipFile(BytesIO(bundle.read("bsl-language-server-1.0.7-source.zip"))) as source:
             files = {name.rsplit("/", 1)[-1]: name for name in source.namelist()}
             definitions = json.loads(source.read(files["parameters-schema.json"]))["definitions"]
             rules = {}

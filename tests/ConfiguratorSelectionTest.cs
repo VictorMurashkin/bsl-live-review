@@ -17,7 +17,32 @@ static class ConfiguratorSelectionTest
     [STAThread]
     static void Main()
     {
+        string opened = null;
+        using (var about = PreviewTray.CreateAbout(SystemIcons.Application, url => opened = url))
+        {
+            var link = about.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<LinkLabel>().Single();
+            Expect(opened == null && link.TabStop, "About waits for a user action");
+            ((IButtonControl)link).PerformClick();
+            Expect(opened == "https://github.com/VictorMurashkin/bsl-live-review" && link.Text == opened,
+                "The About link opens the displayed repository");
+        }
+        using (var bitmap = new Bitmap(40, 24))
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            var bar = LivePreview.LineMarkBox(2, 2, 19, 96);
+            Expect(bar.Width == 16 && bar.Left == 2 && LivePreview.LineMarkBox(2, 2, 28, 144).Width == 24,
+                "Change bars fill the 16-pixel gutter and scale with DPI");
+            LivePreview.PaintLineMark(graphics, bar, LineChange.Added);
+            Expect(bitmap.GetPixel(2, 8).ToArgb() == Color.LightGreen.ToArgb() &&
+                bitmap.GetPixel(17, 8).ToArgb() == Color.LightGreen.ToArgb() && bitmap.GetPixel(18, 8).A == 0,
+                "Light green covers the gutter only");
+            LivePreview.PaintLineMark(graphics, bar, LineChange.Modified | LineChange.DeletedAfter);
+            Expect(bitmap.GetPixel(17, 8).ToArgb() == Color.DodgerBlue.ToArgb() &&
+                bitmap.GetPixel(17, 20).ToArgb() == Color.Crimson.ToArgb() && bitmap.GetPixel(18, 20).A == 0,
+                "Deletion stays thin and within the gutter");
+        }
         VerifyQueryParameters();
+        VerifyQueryBrowser();
         VerifyParameterDiagnostics();
         var first = new ConfiguratorWindow(11, new IntPtr(101), @"C:\1cv8\8.3.27\bin", "8.3.27");
         var second = new ConfiguratorWindow(22, new IntPtr(102), @"C:\1cv8\8.5.1\bin", "8.5.1");
@@ -53,6 +78,9 @@ static class ConfiguratorSelectionTest
             }
         }
         TestNewRemarks();
+        TestRollback();
+        TestScopes();
+        TestCommentTasks();
         var report = new Report { revision = 7, diagnostics = new[] {
             new Diagnostic { code = "Typo", message = "Later",
                 range = new Span { start = new Position { line = 80, character = 2 } } },
@@ -360,6 +388,25 @@ static class ConfiguratorSelectionTest
         Expect(QueryParameters.Check(head + set + head + set).Count() == 2, "independent query lifetimes");
     }
 
+    static void VerifyQueryBrowser()
+    {
+        const string code = "// Q.Text = \"SELECT 1\";\r\nQ = New Query;\r\n\tQ.Text = \"SELECT &A, \"\"&hidden\"\"\r\n\t|FROM T\";\r\n" +
+            "Q.SetParameter(\"A\", 1);\r\nQ.Execute();\r\nQ = Новый Запрос(\"ВЫБРАТЬ &Дата\");\r\n" +
+            "Q.УстановитьПараметр(\"Дата\", Дата);\r\nQ.Текст = \"ВЫБРАТЬ \" + Поля;\r\n";
+        var queries = QueryParameters.Browse(code);
+        Expect(queries.Length == 2 && queries[0].Text == "SELECT &A, \"&hidden\"\r\nFROM T", "decode static queries");
+        Expect(queries[0].Required.SequenceEqual(new[] { "A" }) && queries[0].Supplied.SequenceEqual(new[] { "A" }) &&
+            queries[1].Supplied.SequenceEqual(new[] { "Дата" }), "separate parameters by execution");
+        Expect(ModuleChange.Create(code, queries[0].Replace(queries[0].Text).Edits) == null, "unchanged query");
+        var change = ModuleChange.Create(code, queries[0].Replace("SELECT \"test\"\n|x\n").Edits);
+        Expect(change.After == "\"SELECT \"\"test\"\"\r\n\t||x\r\n\t|\"" && change.Before.StartsWith("\"SELECT"), "quote and indent");
+        bool rejected = false;
+        try { queries[0].Replace("SELECT \"bad"); } catch (InvalidOperationException) { rejected = true; }
+        Expect(rejected, "unbalanced query quotes");
+        Expect(QueryParameters.Browse("Запрос.Текст = \"ВЫБРАТЬ 1\"; Если Ф Тогда Запрос.УстановитьПараметр(\"А\",1); КонецЕсли;")[0].Supplied.Count == 0,
+            "conditional parameters are not guaranteed");
+    }
+
     static void VerifyQueryParameters()
     {
         const string source = "// Тест 😀\r\n\tВыборка = Новый Запрос;\r\n" +
@@ -392,8 +439,159 @@ static class ConfiguratorSelectionTest
         if (!condition) throw new Exception(scenario);
     }
 
+    static void VerifyRollback(string original, string current, params string[] expected)
+    {
+        var items = new RemarkBaseline(original, new Diagnostic[0]).Reversions(current);
+        Expect(items.Length == expected.Length, "Rollback count for " + current);
+        for (int i = 0; i < items.Length; i++)
+        {
+            var edit = items[i].Change;
+            Expect(current.Substring(edit.Start, edit.End - edit.Start) == edit.Before, "Preview matches selection");
+            Expect(current.Remove(edit.Start, edit.End - edit.Start).Insert(edit.Start, edit.After) == expected[i],
+                "Rollback only selected line " + i + " in " + current);
+        }
+    }
+
+    static void TestCommentTasks()
+    {
+        const string code = "Текст = \"// TODO: строка\"; // todo: проверить расчёт\r\n" +
+            "Запрос.Текст = \"ВЫБРАТЬ \"\"текст\"\"\n|// FIXME запрос\";\n" +
+            "// TODO_1 NotTODO FIXME2 TODOЯ\n" +
+            "   // FIXME (Иван): исправить; TODO: покрыть тестом\n//tOdO";
+        Expect(CommentTask.Find("//TODO: раз\nХ = 0; //FIXME: два").Length == 2, "No space after //");
+        var tags = new[] { new CommentTag("Проверить", 0x117733), new CommentTag("BUG", 123, false),
+            new CommentTag("BUG+", 0xAB0011), new CommentTag("Я", 9) };
+        var custom = CommentTask.Find("//проверить: сумму BUG: отключена\n//BUG+: исправить\n//Я\n//TODO: удалена", tags);
+        Expect(custom.Length == 3 && custom[0].Kind == "Проверить" && custom[0].Rgb == 0x117733 &&
+            custom[1].Kind == "BUG+" && custom[2].Kind == "Я", "Custom literal markers, case, colors and disabled rules");
+        Expect(CommentTask.Find("//TODO", new CommentTag[0]).Length == 0, "Empty marker list");
+        Expect(CommentTask.Find("//BUG+ текст", new[] { new CommentTag("BUG", 1), tags[2] }).Single().Kind == "BUG+",
+            "Longer marker wins");
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            using (var dialog = new CommentTagsDialog(CommentTag.Defaults(), SystemFonts.MessageBoxFont, path))
+            {
+                dialog.Show();
+                var grid = dialog.Controls.OfType<DataGridView>().Single();
+                var buttons = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().ToArray();
+                int originalCount = grid.Rows.Count;
+                buttons.Single(b => b.Text == "Удалить").PerformClick();
+                Expect(grid.Rows.Count == originalCount - 1, "Remove marker");
+                buttons.Single(b => b.Text == "По умолчанию").PerformClick();
+                Expect(grid.Rows.Count == originalCount, "Reset markers");
+                grid.Rows[0].Cells[0].Value = false;
+                buttons.Single(b => b.Text == "Добавить").PerformClick();
+                ((TextBox)grid.EditingControl).Text = "СРОЧНО";
+                buttons.Single(b => b.Text == "Сохранить").PerformClick();
+                var restored = CommentTask.Find("//TODO: нет\n//СРОЧНО: да", CommentTag.Load(path));
+                Expect(restored.Length == 1 && restored[0].Kind == "СРОЧНО", "Dialog save and reload");
+            }
+            CommentTag.Save(path, tags);
+            var loaded = CommentTag.Load(path);
+            Expect(loaded.Length == tags.Length && !loaded[1].Enabled && loaded[0].Rgb == tags[0].Rgb &&
+                loaded[0].Name == tags[0].Name, "Persist marker settings");
+            bool rejected = false;
+            try { CommentTag.Save(path, new[] { tags[0], new CommentTag("ПРОВЕРИТЬ", 3) }); }
+            catch (ArgumentException) { rejected = true; }
+            Expect(rejected && CommentTag.Load(path).Length == tags.Length, "Reject duplicate and keep saved settings");
+        }
+        finally { File.Delete(path); }
+        var tasks = CommentTask.Find(code);
+        Expect(tasks.Length == 4, "Only whole markers in BSL comments");
+        Expect(tasks[0].Kind == "TODO" && tasks[0].Description == "проверить расчёт" &&
+            tasks[0].Range.start.line == 0, "Inline comment");
+        Expect(tasks[1].Kind == "FIXME" && tasks[1].Range.start.line == 4 &&
+            tasks[1].Description == "(Иван): исправить;" && tasks[2].Description == "покрыть тестом",
+            "Two markers on one line");
+        Expect(tasks[3].Description == "" && tasks[3].Range.start.line == 5, "Bare marker at EOF");
+        var lines = ModuleText.LineOffsets(code);
+        foreach (var task in tasks)
+        {
+            int start = ModuleText.Offset(lines, code, task.Range.start);
+            int end = ModuleText.Offset(lines, code, task.Range.end);
+            Expect(code.Substring(start, end - start).ToUpperInvariant() == task.Kind, "Precise navigation");
+        }
+        Expect(CommentTask.Find("Сообщить(\"FIXME\");").Length == 0, "No tasks in text");
+    }
+
+    static void TestScopes()
+    {
+        const string one = "&НаСервере\r\nПроцедура А()\r\n Х = 1;\r\nКонецПроцедуры";
+        const string two = "Function B()\r\n Return 7;\r\nEndFunction";
+        string old = "#Область Тест\r\n" + one + "\r\n#КонецОбласти\r\n" + two;
+        string now = old.Replace("1;", "2;").Replace("7;", "8;");
+        var plan = new ComparisonPlan(old, now);
+        var method = plan.Scopes.Single(x => x.Name == "А");
+        Expect(method.Change.After == one && method.Change.Before == one.Replace("1;", "2;"), "method plus directive");
+        Expect(plan.Scopes.Single(x => x.Name == "Тест").Change.After.Contains("Х = 1;"), "region scope");
+        Expect(plan.Scopes.Single(x => x.Name == "B").Change.After == two, "English function");
+        Expect(plan.Whole.After == old && plan.Whole.Before == now, "whole module");
+        foreach (var pair in new[] { new[] { one, one + "\r\n" + two }, new[] { one + "\r\n" + two, one },
+            new[] { two, one + "\r\n" + two }, new[] { one + "\r\n" + two, two } })
+        {
+            var edit = new ComparisonPlan(pair[0], pair[1]).Scopes.Single(x => x.Change != null).Change;
+            Expect(pair[1].Remove(edit.Start, edit.End - edit.Start).Insert(edit.Start, edit.After) == pair[0], "method boundaries");
+        }
+        Expect(!new ComparisonPlan(one, one + "\n" + one).Scopes.Any(x => x.Name == "А"), "ambiguous names");
+        Expect(!new ComparisonPlan(one, "Процедура А()").Scopes.Any(), "unfinished method");
+        var tail = new ComparisonPlan("", one + " Сумма = 1;");
+        Expect(tail.Incomplete && tail.Scopes.Count == 0, "Do not roll back unrelated code after method end");
+        var wrapped = new ComparisonPlan(one, "#Область Тест\r\n" + one + "\r\n#КонецОбласти");
+        Expect(!wrapped.Scopes.Any(s => s.Name == "Тест"), "Removing a region must not delete existing methods");
+        var unwrapped = new ComparisonPlan("#Область Тест\r\n" + one + "\r\n#КонецОбласти", one);
+        Expect(!unwrapped.Scopes.Any(s => s.Name == "Тест"), "Restoring a region must not duplicate existing methods");
+        var diff = new PreviewDifferences("X = 12 + 34;", "X = 15 + 36;");
+        string a = "А\nБ\nВ", b = "А\nВ";
+        var display = ModuleComparison.AlignRows(ref a, ref b);
+        Expect(b == "А\n\nВ" && display[1] == 2, "align deleted line");
+        foreach (var palette in BslPreviewPalette.Choices)
+        using (var pane = new RichTextBox())
+        {
+            pane.Rtf = BslPreviewColoring.ToRtf("X = 15 + 36;", pane.Font, palette, diff.After, true, diff.NewChars);
+            pane.Select(5, 1);
+            var marked = pane.SelectionBackColor;
+            pane.Select(7, 1);
+            Expect(marked != pane.SelectionBackColor && pane.Text == "X = 15 + 36;", "inline highlight in " + palette);
+        }
+        Expect(diff.OldChars[5] && diff.NewChars[10] && !diff.NewChars[7], "two character edits");
+    }
+
+    static void TestRollback()
+    {
+        VerifyRollback("А\nБ", "А\nБ");
+        VerifyRollback("А\r\nБ\r\nВ", "Я\r\nЮ\r\nВ", "А\r\nЮ\r\nВ", "Я\r\nБ\r\nВ");
+        VerifyRollback("А\nБ\nВ", "А\nВ", "А\nБ\nВ");
+        VerifyRollback("А\nБ", "А\n\nБ", "А\nБ");
+        VerifyRollback("А\nБ", "Б", "А\nБ");
+        VerifyRollback("А\nБ", "А", "А\nБ");
+        VerifyRollback("А", "А\r\nБ", "А");
+        VerifyRollback("А\r\n", "А", "А\r\n");
+        VerifyRollback("А", "А\n", "А");
+        VerifyRollback("", "Новая", "");
+        VerifyRollback("Удалена", "", "Удалена");
+        VerifyRollback("А\nБ\nВ", "А\nГ\nБ\nВ!", "А\nБ\nВ!", "А\nГ\nБ\nВ");
+    }
+
     static void TestNewRemarks()
     {
+        var clean = new Diagnostic[0];
+        const string initial = "А\r\nБ\r\nВ";
+        var originalLines = new RemarkBaseline(initial, clean);
+        var changes = originalLines.FindNew("А\r\nВставка\r\nБ\r\nВ!", clean).Lines;
+        Expect(changes.Count == 2 && changes[1] == LineChange.Added && changes[3] == LineChange.Modified,
+            "Insertion leaves shifted lines unchanged, even without diagnostics");
+        Expect(originalLines.FindNew("А\r\nВ", clean).Lines[1] == LineChange.DeletedBefore,
+            "Deletion anchors above the following line");
+        Expect(originalLines.FindNew("А\r\nБ", clean).Lines[1] == LineChange.DeletedAfter,
+            "Deleting the last line leaves a bottom marker without marking the previous line as edited");
+        Expect(originalLines.FindNew("Б", clean).Lines[0] == (LineChange.DeletedBefore | LineChange.DeletedAfter),
+            "Keep deletions on both sides of the only surviving line");
+        Expect(originalLines.FindNew(initial, clean).Lines.Count == 0, "Undo restores a clean module");
+        Expect(originalLines.FindNew("А\r\nБ\r\nВ\r\nГ", clean).Lines.Single().Key == 3, "Appending to CRLF");
+        Expect(originalLines.FindNew("А\r\n\r\nБ\r\nВ", clean).Lines[1] == LineChange.Added, "Blank line insertion");
+        Expect(originalLines.FindNew("", clean).Lines.Single().Value == LineChange.DeletedBefore, "Empty module");
+        Expect(new RemarkBaseline("", clean).FindNew("Код", clean).Lines[0] == LineChange.Added, "First line");
         var existing = Remark(1, 3, 9, "Расчот");
         var baselineText = "Начало\r\n// Расчот\r\nКонец";
         var baseline = new RemarkBaseline(baselineText, new[] { existing });

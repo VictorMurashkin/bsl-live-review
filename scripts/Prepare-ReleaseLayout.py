@@ -8,16 +8,18 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
-SERVER_SHA = "1b610aae035b66d4fd974eb6ad9ab61a115a0829e71b749e587f6d406a88648d"
-SOURCE_SET_SHA = "d018a38b1bde885cdc3d28b1af3c35ee9c663618df161cd9a428e54a852a48b2"
-APPLICATION_SHA = "bad882c71b316506f578a6956eab86962ac0b7064f4485467f238885c2e59677"
+SERVER_SHA = "9f62765edd344d66456da24c906eaf623a03c56e90e5aafee466200100909f64"
+SOURCE_SET_SHA = "8d11e5e76c1cdf6ec717b35611a37a661833a490ca302761436d2abb1f1e5a05"
+APPLICATION_SHA = "3aad8a232804da3966c45f4290551b0e8c7f6b8d2c4866526287a8c888947ec7"
 APPLICATION_NAME = "bsl-language-server-1.0.7-exec.jar"
-LAYOUT_NAME = "bsl-language-server-1.0.7-preview.1-spring-layout.zip"
+LAYOUT_NAME = "bsl-language-server-1.0.7-spring-layout.zip"
 XMLPULL_SOURCE = "sources/xmlpull-1.2.0-source.zip"
 XMLPULL_OLD = "xmlpull-1.1.3.1.jar"
 XMLPULL_NEW = "xmlpull-1.2.0.jar"
 ENGLISH_JAR = "language-en-6.8.jar"
 ENGLISH_MODEL = "org/languagetool/resource/en/spelling_correction_model.bin"
+EXCLUDED_MODELS = ("opennlp-chunk-models-1.5.jar", "opennlp-postag-models-1.5.jar",
+                   "opennlp-tokenize-models-1.5.jar")
 MANIFEST = "META-INF/MANIFEST.MF"
 
 
@@ -39,6 +41,11 @@ def update_manifest(data):
     if len(matches) != 1 or matches[0].count(old_library) != 1:
         raise ValueError("Expected one class path entry for the original XMLPull JAR")
     line = matches[0].replace(old_library, new_library)
+    for model in EXCLUDED_MODELS:
+        token = b" lib/" + model.encode("ascii")
+        if line.count(token) != 1:
+            raise ValueError(f"Unexpected class path for {model}")
+        line = line.replace(token, b"")
     folded = [line[:70]]
     folded.extend(b" " + line[i:i + 69] for i in range(70, len(line), 69))
     lines[lines.index(matches[0])] = b"\r\n".join(folded)
@@ -75,6 +82,24 @@ def build_xmlpull(source_set, stage, jdk):
     return jar
 
 
+POOL = "com/github/_1c_syntax/bsl/languageserver/diagnostics/typo/JLanguageToolPool"
+
+
+PARSE_ERROR = "com/github/_1c_syntax/bsl/languageserver/diagnostics/ParseErrorDiagnostic"
+
+
+def compile_overrides(source_set, stage, spring, server, jdk):
+    with ZipFile(io.BytesIO(source_set.read("bsl-language-server-1.0.7-source.zip"))) as archive:
+        parser = stage / "ParseErrorDiagnostic.java"
+        parser.write_bytes(archive.read("bsl-language-server-1.0.7/src/main/java/" + PARSE_ERROR + ".java"))
+        source = stage / "JLanguageToolPool.java"
+        source.write_bytes(archive.read("bsl-language-server-1.0.7/src/main/java/" + POOL + ".java"))
+    subprocess.run([jdk / "javac.exe", "--release", "21", "-proc:none", "-encoding", "UTF-8",
+                    "-classpath", str(spring / server.name) + ";" + str(spring / "lib" / "*"),
+                    "-d", stage, source, parser], check=True)
+    return {name + ".class": (stage / (name + ".class")).read_bytes() for name in (POOL, PARSE_ERROR)}
+
+
 def prepare(server, source, jdk, output):
     if output.exists():
         raise FileExistsError(output)
@@ -92,18 +117,21 @@ def prepare(server, source, jdk, output):
         with ZipFile(source) as source_set:
             rows = list(csv.DictReader(io.StringIO(source_set.read("LIBRARIES.csv").decode("utf-8-sig"))))
             catalog = {row["JAR"]: row["SHA256"] for row in rows}
+            overrides = compile_overrides(source_set, stage, spring, server, jdk)
             xmlpull = build_xmlpull(source_set, stage, jdk)
 
         application = stage / APPLICATION_NAME
         with ZipFile(spring / server.name) as original, ZipFile(application, "w") as patched:
             for entry in original.infolist():
-                data = original.read(entry)
+                data = overrides[entry.filename] if entry.filename in overrides else original.read(entry)
                 patched.writestr(entry, update_manifest(data) if entry.filename == MANIFEST else data)
         require_sha256(application, APPLICATION_SHA)
 
         libraries = {path.name: path for path in (spring / "lib").glob("*.jar")}
         if XMLPULL_OLD not in libraries or XMLPULL_NEW in libraries:
             raise ValueError("Unexpected XMLPull version in the extracted Spring Boot layout")
+        for model in EXCLUDED_MODELS:
+            del libraries[model]
         del libraries[XMLPULL_OLD]
         libraries[XMLPULL_NEW] = xmlpull
         if len(rows) != 203 or len(catalog) != len(rows) or libraries.keys() != catalog.keys():

@@ -11,28 +11,42 @@ static class ViewportPaintGateTest
 
     static int Main()
     {
-        Require(ViewportNavigation.IsFormatShortcut('F', true, false, false, false) &&
-            !ViewportNavigation.IsFormatShortcut('F', false, false, false, false) &&
-            !ViewportNavigation.IsFormatShortcut('F', true, true, false, false) &&
-            !ViewportNavigation.IsFormatShortcut('F', true, false, true, false) &&
-            !ViewportNavigation.IsFormatShortcut('F', true, false, false, true) &&
-            !ViewportNavigation.IsFormatShortcut('G', true, false, false, false),
-            "The format shortcut matches only Alt+F.");
-        Require(ViewportNavigation.IsQueryShortcut('Q', false, true, true, false) &&
-            !ViewportNavigation.IsQueryShortcut('Q', false, true, false, false) &&
-            !ViewportNavigation.IsQueryShortcut('Q', false, false, true, false) &&
-            !ViewportNavigation.IsQueryShortcut('Q', true, true, true, false) &&
-            !ViewportNavigation.IsQueryShortcut('Q', false, true, true, true) &&
-            !ViewportNavigation.IsQueryShortcut('A', false, true, true, false) &&
-            !ViewportNavigation.IsQueryShortcut(0x20, false, true, true, false),
-            "Only Ctrl+Shift+Q opens query parameters.");
-        Require(ViewportNavigation.IsSignatureShortcut('A', false, true, true, false) &&
-            !ViewportNavigation.IsSignatureShortcut('A', false, true, false, false) &&
-            !ViewportNavigation.IsSignatureShortcut('A', true, true, true, false) &&
-            !ViewportNavigation.IsSignatureShortcut(0x20, false, true, true, false) &&
-            !ViewportNavigation.IsSignatureShortcut(0x70, false, true, true, false) &&
-            !ViewportNavigation.IsSignatureShortcut('A', false, true, true, true),
-            "Signature help leaves Ctrl+A, Ctrl+Space and the native F1 shortcuts available.");
+        var keys = EditorShortcuts.Defaults();
+        Require(keys.Match('F', true, false, false, false) == EditorCommand.Format &&
+            keys.Match('A', false, true, true, false) == EditorCommand.Signature &&
+            keys.Match('Q', false, true, true, false) == EditorCommand.QueryParameters &&
+            keys.Match('D', false, true, true, false) == EditorCommand.Compare, "Default shortcuts");
+        Require(keys.Match('F', true, true, false, false) == null &&
+            keys.Match('A', false, true, false, false) == null &&
+            keys.Match('D', false, true, true, true) == null &&
+            keys.Match('Q', true, true, true, false) == null &&
+            keys.Match(32, false, true, false, false) == null &&
+            keys.Match('F', false, false, false, false) == null, "Native shortcuts and input");
+        var path = System.IO.Path.GetTempFileName();
+        try
+        {
+            var custom = new EditorShortcuts(new[] { "", "Alt+B", "Ctrl+Shift+7", "Alt+D" });
+            custom.Save(path);
+            var loaded = EditorShortcuts.Load(path);
+            Require(loaded.Match('F', true, false, false, false) == null &&
+                loaded.Match('D', false, true, true, false) == null &&
+                loaded.Match('D', true, false, false, false) == EditorCommand.Compare &&
+                loaded.Match('7', false, true, true, false) == EditorCommand.QueryParameters, "Shortcut persistence");
+            var disabled = new EditorShortcuts(new[] { "Alt+B", "", "", "-Alt+B" });
+            disabled.Save(path);
+            loaded = EditorShortcuts.Load(path);
+            Require(loaded[EditorCommand.Compare] == "" && loaded.SavedBinding(EditorCommand.Compare) == "Alt+B" &&
+                loaded.Match('B', true, false, false, false) == EditorCommand.Format,
+                "Disabled shortcuts retain their keys without reserving them");
+            foreach (var bad in new[] { "Alt+B", "Ctrl+S", "Ctrl+Space", "A" })
+            {
+                bool rejected = false;
+                try { new EditorShortcuts(new[] { bad, "Alt+B", "", "" }); }
+                catch (ArgumentException) { rejected = true; }
+                Require(rejected, "Invalid or duplicate binding");
+            }
+        }
+        finally { System.IO.File.Delete(path); }
         var editor = new Rect(-2100, 100, 1800, 690);
         var tabCaption = new Rect(-2310, 1337, 285, 20);
         var editorHint = new Rect(-2080, 140, 250, 28);

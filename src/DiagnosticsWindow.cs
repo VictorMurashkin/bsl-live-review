@@ -50,6 +50,7 @@ sealed class DiagnosticsWindow : Form
     readonly Label status = new Label { Dock = DockStyle.Top, AutoSize = true, MinimumSize = new Size(0, 28), Text = "Нет актуального отчёта." };
     readonly Button rememberRemarks = new Button { Text = "Запомнить исходное состояние", AutoSize = true, Enabled = false };
     readonly CheckBox onlyNewRemarks = new CheckBox { Text = "Только новые замечания", AutoSize = true, Anchor = AnchorStyles.None, Enabled = false };
+    readonly Button compare = new Button { Text = "Сравнить…", AutoSize = true, Enabled = false };
     readonly Button resetRemarks = new Button { Text = "Сбросить исходное состояние", AutoSize = true, Enabled = false };
     readonly Func<Report, Diagnostic, bool> navigate;
     readonly Func<ModuleOutline, ModuleSymbol, bool> navigateSymbol;
@@ -89,13 +90,31 @@ sealed class DiagnosticsWindow : Form
         if (!Visible && ShortcutFeedback != null) ShortcutFeedback(message);
     }
     PreviewFonts fonts;
-    readonly Font[] panelFonts = new Font[4];
+    readonly Font[] panelFonts = new Font[5];
     ModuleEditPreview openPreview;
     internal bool ShowingConfirmation { get; private set; }
     internal event Action OutlineRequested;
     internal event Action<bool> RemarkFilterChanged;
     internal event Action RemarkBaselineReset;
     internal event Func<Report, string, string> WordRequested;
+
+    readonly Button signature = new Button { AutoSize = true };
+    readonly Button format = new Button { AutoSize = true };
+    readonly Button parameters = new Button { AutoSize = true };
+
+    internal void RefreshShortcuts()
+    {
+        SetShortcut(signature, "Параметры вызова", EditorCommand.Signature);
+        SetShortcut(format, "Форматировать выделение…", EditorCommand.Format);
+        SetShortcut(parameters, "Добавить параметры запроса…", EditorCommand.QueryParameters);
+        SetShortcut(compare, "Сравнить…", EditorCommand.Compare);
+    }
+
+    static void SetShortcut(Button button, string title, EditorCommand command)
+    {
+        var keys = EditorShortcuts.Current[command];
+        button.Text = keys == "" ? title : title + " (" + keys + ")";
+    }
 
     public DiagnosticsWindow(Func<Report, Diagnostic, bool> navigate, Func<ModuleOutline, ModuleSymbol, bool> navigateSymbol = null,
         Func<LivePreview> activateEditor = null, PreviewFonts fonts = null)
@@ -148,7 +167,7 @@ sealed class DiagnosticsWindow : Form
         remarksSplit.Panel2.Paint += PaintRemarkFrame;
         remarksSplit.Panel2.Controls.Add(explanation);
         var reviewActions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(3) };
-        reviewActions.Controls.AddRange(new Control[] { rememberRemarks, onlyNewRemarks, resetRemarks });
+        reviewActions.Controls.AddRange(new Control[] { rememberRemarks, compare, onlyNewRemarks, resetRemarks });
         foreach (Control control in actions.Controls.Cast<Control>().Concat(reviewActions.Controls.Cast<Control>()))
             control.Margin = new Padding(3, 2, 5, 2);
         remarks.Controls.Add(remarksSplit);
@@ -167,12 +186,12 @@ sealed class DiagnosticsWindow : Form
         outlineTab.Controls.Add(symbolFilter);
         outlineTab.Controls.Add(new Label { Text = "Фильтр по имени", Dock = DockStyle.Top, AutoSize = true, MinimumSize = new Size(0, 20) });
         tabs.TabPages.Add(toolsTab);
+        SetupQueries();
+        SetupTasks();
         var codeActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, MinimumSize = new Size(0, 67) };
         var inspect = new Button { Text = "Справка о методе", AutoSize = true };
-        var signature = new Button { Text = "Параметры вызова (Ctrl+Shift+A)", AutoSize = true };
-        var format = new Button { Text = "Форматировать выделение… (Alt+F)", AutoSize = true };
+        RefreshShortcuts();
         var formatModule = new Button { Text = "Форматировать модуль…", AutoSize = true };
-        var parameters = new Button { Text = "Добавить параметры запроса… (Ctrl+Shift+Q)", AutoSize = true };
         codeActions.Controls.AddRange(new Control[] { inspect, goDefinition, signature, format, formatModule, parameters });
         toolsTab.Controls.Add(symbolHelp);
         toolsTab.Controls.Add(codeActions);
@@ -182,6 +201,7 @@ sealed class DiagnosticsWindow : Form
         tabs.SelectedIndexChanged += (sender, args) =>
         {
             AcceptButton = ShowingOutline ? goSymbol : tabs.SelectedTab == remarks ? go : null;
+            if (BrowsersRequested != null) BrowsersRequested();
             if (!ShowingOutline) return;
             if (FilterChanged || !ReferenceEquals(outline, renderedOutline)) RefreshSymbols();
             if (OutlineRequested != null) OutlineRequested();
@@ -217,17 +237,17 @@ sealed class DiagnosticsWindow : Form
         rows.DoubleClick += (sender, args) => Navigate();
         addWord.Click += (sender, args) => ConfirmWord();
         quickFix.Click += async (sender, args) => await RunCommand(status, LoadFixes);
-        rememberRemarks.Click += async (sender, args) => await RunCommand(status, editor =>
+        rememberRemarks.Click += async (sender, args) => await RunCommand(status, async editor =>
         {
-            editor.RememberRemarks();
+            await editor.RememberRemarks();
             UpdateReport(editor.CurrentReport, editor.DisplayedRemarks, editor.HasRemarkBaseline, editor.OnlyNewRemarks);
             status.Text = "Исходное состояние запомнено.";
-            return Task.FromResult(false);
         });
         onlyNewRemarks.CheckedChanged += (sender, args) =>
         {
             if (!synchronizingRemarks && RemarkFilterChanged != null) RemarkFilterChanged(onlyNewRemarks.Checked);
         };
+        compare.Click += async (sender, args) => await RunCommand(status, CompareBaseline);
         resetRemarks.Click += (sender, args) => { if (RemarkBaselineReset != null) RemarkBaselineReset(); };
         inspect.Click += async (sender, args) => await RunCommand(commandStatus, Inspect);
         format.Click += async (sender, args) => await FormatSelected();
@@ -255,7 +275,8 @@ sealed class DiagnosticsWindow : Form
         SuspendLayout();
         panelFonts[0] = settings.Apply(FontRole.PanelLabels, panelFonts[0], font => Font = font);
         panelFonts[1] = settings.Apply(FontRole.ModuleStructure, panelFonts[1], font => fullSymbols.Font = filteredSymbols.Font = font);
-        panelFonts[2] = settings.Apply(FontRole.RemarksTable, panelFonts[2], font => rows.Font = font);
+        panelFonts[2] = settings.Apply(FontRole.RemarksTable, panelFonts[2], font => taskRows.Font = rows.Font = font);
+        panelFonts[4] = settings.Apply(FontRole.FormattingCode, panelFonts[4], font => queryText.Font = font);
         panelFonts[3] = settings.Apply(FontRole.RemarkDescription, panelFonts[3], font => explanation.Font = font);
         ResumeLayout(true);
         if (openPreview != null) openPreview.ApplyCodeFont(settings);
@@ -408,27 +429,63 @@ sealed class DiagnosticsWindow : Form
             return;
         }
 
+        await ConfirmChanges(editor, revision, text, available, feedback, allowed != null);
+    }
+
+    internal Task CompareFromEditor() { return RunCommand(status, CompareBaseline); }
+
+    async Task CompareBaseline(LivePreview editor)
+    {
+        var baseline = editor.Baseline;
+        var expected = editor.CurrentReport;
+        if (baseline == null || expected == null) throw new InvalidOperationException("Перед правкой откройте «Помощник по модулю» → «Замечания» и нажмите «Запомнить исходное состояние».");
+        await editor.WaitForEditor();
+        var module = editor.CaptureModule();
+        var result = await Task.Run(() => Tuple.Create(baseline.Reversions(module.Source),
+            new ComparisonPlan(baseline.Source, module.Source)));
+        var items = result.Item1;
+        if (IsDisposed) return;
+        if (editor.IsDisposed || expected != editor.CurrentReport || baseline != editor.Baseline)
+            throw new InvalidOperationException("Модуль изменился. Повторите сравнение.");
+        if (items.Length == 0) { ReportCommandMessage(status, "Текст совпадает с исходным состоянием."); return; }
+        await ConfirmChanges(editor, module.Revision, module.Source, items, status, false, baseline, result.Item2);
+    }
+
+    async Task ConfirmChanges(LivePreview editor, int revision, string text, EditPreviewItem[] available,
+        Label feedback, bool timing, RemarkBaseline baseline = null, ComparisonPlan comparison = null)
+    {
+        var shownReport = editor.CurrentReport;
         EditPreviewItem chosen;
-        using (var dialog = new ModuleEditPreview(text, available, fonts: fonts) { Icon = this.Icon })
+        using (Form dialog = comparison == null ? (Form)new ModuleEditPreview(text, available, fonts: fonts) :
+            new ModuleComparison(comparison, available, fonts))
         {
+            dialog.Icon = Icon;
             dialog.Shown += (sender, args) =>
             {
                 editor.ActivatePreviewDialog(dialog.Handle);
-                if (allowed != null) LivePreview.LogFormatTiming("preview shown");
+                if (timing) LivePreview.LogFormatTiming("preview shown");
             };
             ShowingConfirmation = true;
-            openPreview = dialog;
+            openPreview = dialog as ModuleEditPreview;
             try
             {
                 // A hidden owner would position the preview relative to an invisible form.
                 if (!Visible) dialog.StartPosition = FormStartPosition.CenterScreen;
                 var result = Visible ? dialog.ShowDialog(this) : dialog.ShowDialog();
-                chosen = result == DialogResult.OK ? dialog.Selected : null;
+                chosen = result != DialogResult.OK ? null : openPreview != null ?
+                    openPreview.Selected : ((ModuleComparison)dialog).Selected;
             }
             finally { ShowingConfirmation = false; openPreview = null; }
         }
-        if (chosen == null) { feedback.Text = "Изменения отменены."; return; }
+        if (chosen == null) { feedback.Text = "Текст не изменён."; return; }
         if (!ReferenceEquals(editor, activateEditor())) throw new InvalidOperationException("Подключённый Конфигуратор изменился.");
+        await editor.WaitForEditor();
+        if (baseline != null && (baseline != editor.Baseline || shownReport != editor.CurrentReport))
+        {
+            // The modal preview suspended panel refresh. Catch up before displaying the refusal.
+            UpdateReport(editor.CurrentReport, editor.DisplayedRemarks, editor.HasRemarkBaseline, editor.OnlyNewRemarks);
+            throw new InvalidOperationException("Текст не изменён. Модуль или исходное состояние изменились. Повторите сравнение.");
+        }
         await editor.ApplyChange(revision, text, chosen.Change);
         if (!IsDisposed) feedback.Text = "Изменение применено. Ctrl+Z отменяет правку в Конфигураторе.";
     }
@@ -439,6 +496,246 @@ sealed class DiagnosticsWindow : Form
         definition = null;
         goDefinition.Enabled = false;
         symbolHelp.Clear();
+    }
+
+    internal event Action BrowsersRequested;
+    readonly TabPage queriesTab = new TabPage("Запросы") { Padding = new Padding(6) };
+    readonly ComboBox queries = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly TextBox queryText = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+        WordWrap = false, ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window };
+    readonly TextBox queryNames = new TextBox { Dock = DockStyle.Bottom, Multiline = true, ReadOnly = true,
+        ScrollBars = ScrollBars.Vertical, Height = 62 };
+    readonly Label queryStatus = new Label { Dock = DockStyle.Top, AutoSize = true, UseMnemonic = false };
+    readonly Button jumpQuery = new Button { Text = "К запросу", AutoSize = true };
+    readonly Button copyQuery = new Button { Text = "Копировать текст", AutoSize = true };
+    readonly Button pasteQuery = new Button { Text = "Заменить из буфера…", AutoSize = true };
+    ModuleSelection queryModule;
+    Report queryReport;
+    int queryGeneration;
+
+    void SetupQueries()
+    {
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+        actions.Controls.AddRange(new Control[] { jumpQuery, copyQuery, pasteQuery });
+        queriesTab.Controls.AddRange(new Control[] { queryText, queryNames, actions, queries, queryStatus });
+        tabs.TabPages.Add(queriesTab);
+        queries.SelectedIndexChanged += (s, e) => ShowQuery();
+        copyQuery.Click += (s, e) =>
+        {
+            try { Clipboard.SetText(queryText.Text); queryStatus.Text = "Текст запроса скопирован."; }
+            catch (ExternalException) { queryStatus.Text = "Буфер обмена занят. Повторите копирование."; }
+        };
+        jumpQuery.Click += async (s, e) => await QueryAction(false);
+        pasteQuery.Click += async (s, e) => await QueryAction(true);
+        ShowQuery();
+    }
+
+    void ShowQuery()
+    {
+        var item = queries.SelectedItem as QueryParameters.Entry;
+        jumpQuery.Enabled = copyQuery.Enabled = pasteQuery.Enabled = item != null;
+        queryText.Text = item == null ? "" : item.Text;
+        queryNames.Text = item == null ? "" :
+            "В тексте: " + (item.Required == null ? "проверьте кавычки и параметры" :
+                item.Required.Length == 0 ? "нет" : string.Join(", ", item.Required)) + Environment.NewLine +
+            "Установлены явно: " + (item.Supplied.Count == 0 ? "не найдены" : string.Join(", ", item.Supplied));
+        if (item != null) queryStatus.Text = "Запрос " + (queries.SelectedIndex + 1) + " из " + queries.Items.Count + " · строка " + (item.Range.start.line + 1);
+    }
+
+    CommentTag[] commentTags = CommentTag.Load(CommentTag.SettingsPath);
+    readonly TabPage tasksTab = new TabPage("Пометки") { Padding = new Padding(6) };
+    readonly ListView taskRows = new ListView { Dock = DockStyle.Fill, View = View.Details,
+        FullRowSelect = true, MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+        ShowItemToolTips = true, AccessibleName = "Пометки в комментариях" };
+    readonly Label taskStatus = new Label { Dock = DockStyle.Top, AutoSize = true, MinimumSize = new Size(0, 24) };
+    readonly ComboBox taskFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+        AccessibleName = "Тип пометки", Width = 140 };
+    readonly Button goTask = new Button { Text = "Перейти к строке", AutoSize = true, Enabled = false };
+    CommentTask[] tasks = new CommentTask[0];
+    ModuleSelection taskModule;
+    Report taskReport;
+    int taskGeneration;
+
+    void SetupTasks()
+    {
+        taskRows.Columns.Add("Строка", 76);
+        taskRows.Columns.Add("Тип", 85);
+        taskRows.Columns.Add("Комментарий", 320);
+        taskRows.Resize += (sender, args) => taskRows.Columns[2].Width =
+            Math.Max(140, taskRows.ClientSize.Width - taskRows.Columns[0].Width - taskRows.Columns[1].Width - 5);
+        RefreshTaskFilter();
+        taskFilter.SelectedIndexChanged += (sender, args) => FillTasks();
+        taskRows.SelectedIndexChanged += (sender, args) => goTask.Enabled = taskRows.SelectedItems.Count == 1;
+        taskRows.ItemActivate += async (sender, args) => await JumpToTask();
+        goTask.Click += async (sender, args) => await JumpToTask();
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+        var configure = new Button { Text = "Настройка пометок…", AutoSize = true };
+        configure.Click += (sender, args) =>
+        {
+            using (var dialog = new CommentTagsDialog(commentTags, Font) { Icon = Icon })
+            {
+                ShowingConfirmation = true;
+                try
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    commentTags = dialog.Result;
+                }
+                finally { ShowingConfirmation = false; }
+            }
+            taskGeneration++;
+            taskReport = null;
+            taskModule = null;
+            tasks = new CommentTask[0];
+            taskStatus.Text = "";
+            RefreshTaskFilter();
+            if (BrowsersRequested != null) BrowsersRequested();
+        };
+        actions.Controls.AddRange(new Control[] { taskFilter, goTask, configure });
+        tasksTab.Controls.AddRange(new Control[] { taskRows, actions, taskStatus });
+        tabs.TabPages.Add(tasksTab);
+    }
+
+    void RefreshTaskFilter()
+    {
+        string previous = taskFilter.SelectedIndex > 0 ? taskFilter.Text : "";
+        taskFilter.Items.Clear();
+        taskFilter.Items.Add("Все пометки");
+        int width = 85;
+        foreach (var tag in commentTags.Where(t => t.Enabled))
+        {
+            taskFilter.Items.Add(tag.Name);
+            width = Math.Max(width, TextRenderer.MeasureText(tag.Name, taskRows.Font).Width + 20);
+        }
+        taskFilter.DropDownWidth = Math.Max(taskFilter.Width, Math.Min(420, width + 18));
+        taskRows.Columns[1].Width = Math.Min(190, width);
+        taskRows.Columns[2].Width = Math.Max(140, taskRows.ClientSize.Width - taskRows.Columns[0].Width - taskRows.Columns[1].Width - 5);
+        taskFilter.SelectedIndex = Math.Max(0, taskFilter.Items.IndexOf(previous));
+    }
+
+    void FillTasks()
+    {
+        goTask.Enabled = false;
+        taskRows.BeginUpdate();
+        try
+        {
+            taskRows.Items.Clear();
+            foreach (var task in tasks)
+            {
+                if (taskFilter.SelectedIndex > 0 && task.Kind != taskFilter.Text) continue;
+                var row = new ListViewItem(new[] { (task.Range.start.line + 1).ToString(),
+                    task.Kind, task.Description }) { Tag = task, ToolTipText = task.Description, UseItemStyleForSubItems = false };
+                var color = Color.FromArgb(task.Rgb | unchecked((int)0xFF000000));
+                row.SubItems[1].BackColor = color;
+                row.SubItems[1].ForeColor = CommentTag.Ink(color);
+                taskRows.Items.Add(row);
+            }
+        }
+        finally { taskRows.EndUpdate(); }
+        if (taskModule == null) return;
+        taskStatus.Text = taskFilter.Items.Count == 1 ? "Включите пометки в настройках." :
+            tasks.Length == 0 ? "В комментариях модуля нет выбранных пометок." :
+            "Показано пометок: " + taskRows.Items.Count + " из " + tasks.Length;
+        if (taskRows.Items.Count > 0) taskRows.Items[0].Selected = taskRows.Items[0].Focused = true;
+    }
+
+    async Task JumpToTask()
+    {
+        if (taskRows.SelectedItems.Count != 1) return;
+        var marker = (CommentTask)taskRows.SelectedItems[0].Tag;
+        var module = taskModule;
+        await RunCommand(taskStatus, async editor =>
+        {
+            if (module == null || taskReport != editor.CurrentReport ||
+                !await editor.NavigateToSnapshot(module, marker.Range, "task"))
+                throw new InvalidOperationException("Модуль изменился. Дождитесь обновления пометок.");
+            taskStatus.Text = marker.Kind + " · строка " + (marker.Range.start.line + 1);
+        });
+    }
+
+    internal void UpdateBrowsers(LivePreview editor)
+    {
+        UpdateQueries(editor);
+        UpdateTasks(editor);
+    }
+
+    async void UpdateTasks(LivePreview editor)
+    {
+        var next = tabs.SelectedTab == tasksTab ? editor.CurrentReport : null;
+        if (next == taskReport && (next != null || taskStatus.Text.Length != 0)) return;
+        taskReport = next;
+        int generation = ++taskGeneration;
+        taskModule = null;
+        tasks = new CommentTask[0];
+        FillTasks();
+        taskStatus.Text = "Ожидаем проверку модуля.";
+        if (next == null) return;
+        var module = editor.ReportSnapshot();
+        taskStatus.Text = "Ищем пометки…";
+        try
+        {
+            var settings = commentTags;
+            var found = await Task.Run(() => CommentTask.Find(module.Source, settings));
+            if (IsDisposed || generation != taskGeneration || next != editor.CurrentReport) return;
+            taskModule = module;
+            tasks = found;
+            FillTasks();
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed && generation == taskGeneration) taskStatus.Text = "Не удалось прочитать пометки.";
+            LivePreview.Log("comment tasks: " + error.GetType().Name);
+        }
+    }
+
+    async void UpdateQueries(LivePreview editor)
+    {
+        var next = tabs.SelectedTab == queriesTab ? editor.CurrentReport : null;
+        if (next == queryReport && (next != null || queryStatus.Text.Length != 0)) return;
+        queryReport = next;
+        int generation = ++queryGeneration;
+        int previous = queries.SelectedIndex;
+        queries.Items.Clear();
+        ShowQuery();
+        queryModule = null;
+        queryStatus.Text = "Ожидаем проверку модуля.";
+        if (next == null) return;
+        var module = editor.ReportSnapshot();
+        queryStatus.Text = "Ищем запросы…";
+        try
+        {
+            var found = await Task.Run(() => QueryParameters.Browse(module.Source));
+            if (IsDisposed || generation != queryGeneration || next != editor.CurrentReport) return;
+            if (found.Length == 0) { queryStatus.Text = "Запросов с готовым текстом не найдено."; return; }
+            queryModule = module;
+            queries.Items.AddRange(found);
+            queries.SelectedIndex = Math.Max(0, Math.Min(previous, found.Length - 1));
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed && generation == queryGeneration) queryStatus.Text = "Не удалось прочитать запросы.";
+            LivePreview.Log("queries: " + error.GetType().Name);
+        }
+    }
+
+    Task QueryAction(bool replace)
+    {
+        var module = queryModule;
+        var item = queries.SelectedItem as QueryParameters.Entry;
+        return RunCommand(queryStatus, async editor =>
+        {
+            if (module == null || item == null || queryReport != editor.CurrentReport)
+                throw new InvalidOperationException("Дождитесь обновления списка запросов.");
+            if (!replace)
+            {
+                if (!await editor.NavigateToSnapshot(module, item.Range, "query"))
+                    throw new InvalidOperationException("Не удалось перейти к запросу. Проверьте открытый модуль.");
+                ShowQuery();
+                return;
+            }
+            var option = item.Replace(Clipboard.GetText());
+            await PreviewChanges(editor, module.Revision, module.Source, new[] { option }, null, queryStatus,
+                "Текст запроса не изменился.");
+        });
     }
 
     internal bool ShowingOutline { get { return tabs.SelectedTab == outlineTab; } }
@@ -554,7 +851,7 @@ sealed class DiagnosticsWindow : Form
         displayedRemarks = displayed;
         hasRemarkBaseline = hasBaseline;
         rememberRemarks.Enabled = next != null;
-        resetRemarks.Enabled = onlyNewRemarks.Enabled = hasBaseline;
+        compare.Enabled = resetRemarks.Enabled = onlyNewRemarks.Enabled = hasBaseline;
         synchronizingRemarks = true;
         try { onlyNewRemarks.Checked = onlyNew; }
         finally { synchronizingRemarks = false; }
@@ -697,7 +994,6 @@ sealed class ModuleEditPreview : Form
         previous.Click += (sender, args) => ShowDifference(differenceIndex - 1);
         next.Click += (sender, args) => ShowDifference(differenceIndex + 1);
         Shown += (sender, args) => ShowDifference(differenceIndex);
-
         CancelButton = cancel;
         renderComparison = () =>
         {
@@ -722,8 +1018,8 @@ sealed class ModuleEditPreview : Form
             string oldText = (prefix + change.Before + suffix).Replace("\r\n", "\n").Replace('\r', '\n');
             string newText = (prefix + change.After + suffix).Replace("\r\n", "\n").Replace('\r', '\n');
             if (differences == null) differences = new PreviewDifferences(oldText, newText);
-            before.Rtf = BslPreviewColoring.ToRtf(oldText, codeFont, palette, differences.Before);
-            after.Rtf = BslPreviewColoring.ToRtf(newText, codeFont, palette, differences.After, true);
+            before.Rtf = BslPreviewColoring.ToRtf(oldText, codeFont, palette, differences.Before, false, differences.OldChars);
+            after.Rtf = BslPreviewColoring.ToRtf(newText, codeFont, palette, differences.After, true, differences.NewChars);
             ShowDifference(differenceIndex);
         };
         choices.SelectedIndexChanged += (sender, args) =>

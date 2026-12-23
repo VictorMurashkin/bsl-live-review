@@ -26,12 +26,12 @@ $javaSource = Join-Path $javaDependencies $javaSourceName
 $javaBinarySha = '3260A1B9899F30AC80D737DAAFC053042C525249F52D066101FBF81D78D73F25'
 $javaSourceSha = '3FB4AF3A690F6C0F47462F3F813A8F09DC4A237F0C6AB462A764F15BC15313A7'
 $applicationJar = 'bsl-language-server-1.0.7-exec.jar'
-$applicationSha = 'BAD882C71B316506F578A6956EAB86962AC0B7064F4485467F238885C2E59677'
-$layout = Join-Path $dependencies 'bsl-language-server-1.0.7-preview.1-spring-layout.zip'
-$serverSourceName = 'bsl-language-server-1.0.7-preview.1-source.zip'
+$applicationSha = '3AAD8A232804DA3966C45F4290551B0E8C7F6B8D2C4866526287A8C888947EC7'
+$layout = Join-Path $dependencies 'bsl-language-server-1.0.7-spring-layout.zip'
+$serverSourceName = 'bsl-language-server-1.0.7-source.zip'
 $sourceName = 'BslLiveReview-third-party-sources.zip'
 $source = Join-Path $dependencies $sourceName
-$sourceSha = '6500C871FCF0CA5FA8F1557A72BC57D97A8950EB6E5841B0CDEA3AEEA2639DBF'
+$sourceSha = '8D11E5E76C1CDF6EC717B35611A37A661833A490CA302761436D2ABB1F1E5A05'
 foreach ($path in $layout, $source, $javaBinary, $javaSource) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Missing dependency: $path. Prepare the BSL LS and Temurin dependencies described in docs/BUILD.md."
@@ -94,7 +94,7 @@ try {
     if ($rules.Count -ne 187 -or @($rules.Name | Sort-Object -Unique).Count -ne 187) {
         throw 'Expected 187 distinct Russian rule descriptions.'
     }
-    $license = $zip.GetEntry('bsl-language-server-1.0.7-preview.1/COPYING.md')
+    $license = $zip.GetEntry('bsl-language-server-1.0.7/COPYING.md')
     [IO.Compression.ZipFileExtensions]::ExtractToFile($license, (Join-Path $stage 'BSL-LS-LGPL-3.0.md'))
     foreach ($rule in $rules) {
         [IO.Compression.ZipFileExtensions]::ExtractToFile($rule, (Join-Path $docs $rule.Name))

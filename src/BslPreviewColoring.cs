@@ -28,7 +28,7 @@ static class BslPreviewColoring
         "For Each In To Try Except EndTry Return Continue Raise Var Not Or And New Goto Break Execute " +
         "AddHandler RemoveHandler Async Await True False Undefined Null").Split(' '), StringComparer.OrdinalIgnoreCase);
 
-    internal static string ToRtf(string code, Font font, BslPreviewPalette palette, bool[] changes = null, bool after = false)
+    internal static string ToRtf(string code, Font font, BslPreviewPalette palette, bool[] changes = null, bool after = false, bool[] chars = null, bool[] opposite = null)
     {
         code = code.Replace("\r\n", "\n").Replace('\r', '\n');
         var rtf = new StringBuilder(code.Length + 160);
@@ -47,7 +47,7 @@ static class BslPreviewColoring
         foreach (Match token in Tokens.Matches(code))
         {
             if (token.Index > cursor)
-                AppendRun(rtf, code, cursor, token.Index - cursor, Plain, ref currentColor, changes, highlight, ref line);
+                AppendRun(rtf, code, cursor, token.Index - cursor, Plain, ref currentColor, changes, highlight, chars, opposite, ref line);
 
             int color = Plain;
             if (token.Groups["comment"].Success) color = Comment;
@@ -59,17 +59,17 @@ static class BslPreviewColoring
             else if (token.Groups["word"].Success)
                 color = !member && Keywords.Contains(token.Value) ? Keyword : Identifier;
 
-            AppendRun(rtf, code, token.Index, token.Length, color, ref currentColor, changes, highlight, ref line);
+            AppendRun(rtf, code, token.Index, token.Length, color, ref currentColor, changes, highlight, chars, opposite, ref line);
             cursor = token.Index + token.Length;
             if (color != Comment) member = color == Operator && code[token.Index] == '.';
         }
 
-        AppendRun(rtf, code, cursor, code.Length - cursor, Plain, ref currentColor, changes, highlight, ref line);
+        AppendRun(rtf, code, cursor, code.Length - cursor, Plain, ref currentColor, changes, highlight, chars, opposite, ref line);
         return rtf.Append('}').ToString();
     }
 
     static void AppendRun(StringBuilder rtf, string code, int start, int length, int color, ref int currentColor,
-        bool[] changes, int highlight, ref int line)
+        bool[] changes, int highlight, bool[] chars, bool[] opposite, ref int line)
     {
         if (length == 0) return;
         if (color != currentColor)
@@ -80,11 +80,25 @@ static class BslPreviewColoring
         int end = start + length;
         while (start < end)
         {
+            int background = opposite != null && opposite[line] ? 14 : highlight;
             if (changes != null && (start == 0 || code[start - 1] == '\n'))
-                rtf.Append(@"\highlight").Append(changes[line] ? highlight : 0).Append(' ');
+                rtf.Append(@"\highlight").Append(changes[line] ? background : 0).Append(' ');
             int newline = code.IndexOf('\n', start, end - start);
             int stop = newline < 0 ? end : newline + 1;
-            AppendText(rtf, code, start, stop - start);
+            if (chars == null || !changes[line]) AppendText(rtf, code, start, stop - start);
+            else
+            {
+                int pos = start;
+                while (pos < stop)
+                {
+                    int limit = pos + 1;
+                    while (limit < stop && chars[limit] == chars[pos]) limit++;
+                    if (chars[pos]) rtf.Append(@"\highlight").Append(highlight + 2).Append(' ');
+                    AppendText(rtf, code, pos, limit - pos);
+                    if (chars[pos]) rtf.Append(@"\highlight").Append(background).Append(' ');
+                    pos = limit;
+                }
+            }
             if (newline >= 0) line++;
             start = stop;
         }
@@ -139,7 +153,7 @@ sealed class BslPreviewPalette
         Background = Color.FromArgb(unchecked((int)0xFF000000) | background);
         var table = new StringBuilder(@"{\colortbl ;");
         bool dark = Background.GetBrightness() < 0.5f;
-        foreach (int rgb in colors.Concat(new[] { dark ? 0x503941 : 0xFFE5E2, dark ? 0x184838 : 0xDBF3DE }))
+        foreach (int rgb in colors.Concat(new[] { dark ? 0x503941 : 0xFFE5E2, dark ? 0x184838 : 0xDBF3DE, dark ? 0x793F53 : 0xFFBEB9, dark ? 0x206553 : 0x9EE4AD, dark ? 0x183E58 : 0xE1EFFF }))
             table.Append(@"\red").Append((rgb >> 16) & 255)
                 .Append(@"\green").Append((rgb >> 8) & 255)
                 .Append(@"\blue").Append(rgb & 255).Append(';');

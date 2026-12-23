@@ -187,6 +187,89 @@ static class QueryParameters
         return result;
     }
 
+    internal sealed class Entry
+    {
+        internal string Variable, Text, Indent, Original;
+        internal Span Range;
+        internal string[] Required;
+        internal readonly List<string> Supplied = new List<string>();
+
+        public override string ToString()
+        {
+            return (Range.start.line + 1) + "   " + Variable + "   " + Text.TrimStart().Split('\r', '\n')[0];
+        }
+
+        internal ModuleEditOption Replace(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.IndexOf('\0') >= 0)
+                throw new InvalidOperationException("Скопируйте текст запроса в буфер обмена.");
+            string clean = value.Replace("\r\n", "\n").Replace('\r', '\n');
+            string encoded = "\"" + clean.Replace("\"", "\"\"").Replace("\n", "\n" + Indent + "|") + "\"";
+            // Enumerate to validate quoting, including strings containing ampersands.
+            Parameters(encoded).ToArray();
+            if (clean == Text.Replace("\r\n", "\n")) encoded = Original;
+            return new ModuleEditOption("Заменить текст запроса " + Variable,
+                new[] { new ModuleTextEdit { range = Range, newText = encoded } });
+        }
+    }
+
+    internal static Entry[] Browse(string source)
+    {
+        var items = new List<Entry>();
+        var tokens = ModuleText.FormattingTokens.Matches(source).Cast<Match>()
+            .Where(t => !t.Value.StartsWith("//", StringComparison.Ordinal)).ToArray();
+        var lines = ModuleText.LineOffsets(source);
+        var active = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i + 1 < tokens.Length; i++)
+        {
+            string name = tokens[i].Value;
+            if (i > 0 && tokens[i - 1].Value == ".") continue;
+            if (Boundary(name) || ControlFlow.Contains(name)) { active.Clear(); continue; }
+            if (!Identifier.IsMatch(name)) continue;
+            bool constructor = NewQuery(tokens, i);
+            if (constructor || tokens[i + 1].Value == "=") active.Remove(name);
+            string member = i + 3 < tokens.Length && tokens[i + 1].Value == "." ? tokens[i + 2].Value : "";
+            if (Is(member, "УстановитьПараметр", "SetParameter"))
+            {
+                Entry item;
+                if (active.TryGetValue(name, out item) && i + 6 < tokens.Length && tokens[i + 3].Value == "(" &&
+                    tokens[i + 5].Value == "," && tokens[i + 4].Value.StartsWith("\"") &&
+                    Identifier.IsMatch(tokens[i + 4].Value.Trim('"')) && CompleteCall(tokens, i + 6))
+                    item.Supplied.Add(tokens[i + 4].Value.Trim('"'));
+                continue;
+            }
+            if (!constructor && !(Is(member, "Текст", "Text") && tokens[i + 3].Value == "="))
+            {
+                if (Execution(tokens, i)) active.Remove(name);
+                continue;
+            }
+            active.Remove(name);
+            int j = i + (constructor ? 5 : 4);
+            if (j + 1 >= tokens.Length || (constructor && (tokens[j - 1].Value != "(" || tokens[j + 1].Value != ")")) ||
+                (!constructor && tokens[j + 1].Value != ";")) continue;
+            Match literal = tokens[j];
+            string raw = literal.Value;
+            if (raw.Length < 2 || raw[0] != '"' || raw.Last() != '"') continue;
+            string body = raw.Substring(1, raw.Length - 2);
+            if (Regex.IsMatch(body, @"\n(?![ \t]*\|)")) continue;
+            string text = Regex.Replace(body, @"\r?\n[ \t]*\|", "\r\n").Replace("\"\"", "\"");
+            if (!constructor && !Regex.IsMatch(text, @"^\s*(?://[^\n]*\s*)*(ВЫБРАТЬ|SELECT|УНИЧТОЖИТЬ|DROP)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+            var start = ModuleText.PositionAt(lines, literal.Index);
+            string[] required;
+            try { required = Parameters(raw).Select(p => p.Item1).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); }
+            catch (InvalidOperationException) { required = null; }
+            var indent = Regex.Match(body, @"\n([ \t]*)\|");
+            var entry = new Entry { Variable = name, Original = raw, Text = text, Required = required,
+                Indent = indent.Success ? indent.Groups[1].Value :
+                    Regex.Match(source.Substring(lines[start.line], start.character), @"^[ \t]*").Value,
+                Range = new Span { start = start, end = ModuleText.PositionAt(lines, literal.Index + raw.Length) } };
+            items.Add(entry);
+            active[name] = entry;
+        }
+        return items.ToArray();
+    }
+
     internal static ModuleEditOption Suggest(ModuleSelection selection)
     {
         var source = selection.Source;

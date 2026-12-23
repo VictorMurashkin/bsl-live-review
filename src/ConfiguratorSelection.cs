@@ -139,6 +139,7 @@ sealed class PreviewSession : ApplicationContext
         try { inlineRemarks = File.Exists(InlinePath) && File.ReadAllText(InlinePath).Trim() == "1"; }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        EditorShortcuts.Current = EditorShortcuts.Load(EditorShortcuts.SettingsPath);
         tray = new PreviewTray(appIcon, PostToSession, Retry, ToggleDiagnostics, inlineRemarks, enabled =>
         {
             inlineRemarks = enabled;
@@ -150,7 +151,7 @@ sealed class PreviewSession : ApplicationContext
             }
             catch (IOException e) { LivePreview.Log(e.Message); }
             catch (UnauthorizedAccessException e) { LivePreview.Log(e.Message); }
-        }, ShowFontSettings,
+        }, ShowFontSettings, ShowShortcuts,
             configuration == null ? (Action)ShowDiagnosticSettings : null, ExitThread);
     }
 
@@ -243,6 +244,7 @@ sealed class PreviewSession : ApplicationContext
             SetForegroundWindow(current.Handle) && preview.NavigateToDiagnostic(source, item), (source, item) =>
             preview != null && current != null && ReferenceEquals(preview.CurrentOutline, source) &&
             SetForegroundWindow(current.Handle) && preview.NavigateToSymbol(source, item), ActivateCurrentEditor, fonts) { Icon = appIcon };
+        diagnostics.BrowsersRequested += () => { if (preview != null) diagnostics.UpdateBrowsers(preview); };
         if (configuration == null) diagnostics.WordRequested += AddDictionaryWord;
         diagnostics.ShortcutFeedback += message =>
         {
@@ -351,6 +353,7 @@ sealed class PreviewSession : ApplicationContext
         {
             diagnostics.UpdateReport(preview.CurrentReport, preview.DisplayedRemarks,
                 preview.HasRemarkBaseline, preview.OnlyNewRemarks);
+            diagnostics.UpdateBrowsers(preview);
             diagnostics.UpdateOutline(preview.CurrentOutline);
             RequestPanelOutline();
         }
@@ -383,10 +386,36 @@ sealed class PreviewSession : ApplicationContext
         PrepareJar();
         FollowActiveDesigner();
     }
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr window, int command);
+
     void ActivateDialog(Form dialog)
     {
+        // A hidden process launch can leave the first modal dialog focused but invisible.
+        const int SW_SHOW = 5;
+        if (!IsWindowVisible(dialog.Handle)) ShowWindow(dialog.Handle, SW_SHOW);
         if (!SetForegroundWindow(dialog.Handle) && preview != null)
             preview.ActivatePreviewDialog(dialog.Handle);
+    }
+
+    ShortcutDialog shortcutDialog;
+
+    void ShowShortcuts()
+    {
+        if (shortcutDialog != null) { shortcutDialog.Activate(); return; }
+        using (var dialog = new ShortcutDialog { Icon = appIcon })
+        {
+            shortcutDialog = dialog;
+            dialog.Shown += (sender, args) => ActivateDialog(dialog);
+            try
+            {
+                if (dialog.ShowDialog() == DialogResult.OK && diagnostics != null)
+                    diagnostics.RefreshShortcuts();
+            }
+            finally { shortcutDialog = null; }
+        }
     }
 
     void ShowFontSettings()
@@ -484,6 +513,7 @@ sealed class PreviewSession : ApplicationContext
         preview.OutlineChanged += UpdateDiagnostics;
         preview.FormatSelectionRequested += async selection => await RunEditShortcut(panel => panel.FormatSelected(selection));
         preview.QueryParametersRequested += async selection => await RunEditShortcut(panel => panel.AddQueryParameters(selection));
+        preview.CompareRequested += async () => await RunEditShortcut(panel => panel.CompareFromEditor());
         preview.SignatureRequested += async selection => await RunSignatureShortcut(selection);
         preview.Show();
         stopReason = null;
@@ -554,7 +584,7 @@ sealed class PreviewTray : IDisposable
     bool previousDiagnosticsShown;
 
     internal PreviewTray(Icon appIcon, Action<Action> postToSession, Action retry, Action diagnostics,
-        bool inlineRemarks, Action<bool> toggleInline, Action showFonts, Action showDiagnosticSettings, Action exit)
+        bool inlineRemarks, Action<bool> toggleInline, Action showFonts, Action showShortcuts, Action showDiagnosticSettings, Action exit)
     {
         var ready = new TaskCompletionSource<Control>();
         var trayIcon = (Icon)appIcon.Clone();
@@ -582,6 +612,7 @@ sealed class PreviewTray : IDisposable
                     menu.Items.Add(inline);
                     retryItem.Click += (sender, args) => postToSession(retry);
                     diagnosticsItem.Click += (sender, args) => postToSession(diagnostics);
+                    menu.Items.Add("Горячие клавиши…", null, (sender, args) => postToSession(showShortcuts));
                     menu.Items.Add("Настройка шрифтов…", null, (sender, args) => postToSession(showFonts));
                     if (showDiagnosticSettings != null)
                         menu.Items.Add(DiagnosticSettingsDialog.MenuText, null, (sender, args) => postToSession(showDiagnosticSettings));
@@ -603,10 +634,47 @@ sealed class PreviewTray : IDisposable
         dispatcher = ready.Task.GetAwaiter().GetResult();
     }
 
-    static void ShowAbout()
+    void ShowAbout()
     {
-        MessageBox.Show("BSL Live Review" + Environment.NewLine + "Версия " + Application.ProductVersion,
-            "О программе", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        using (var dialog = CreateAbout(icon.Icon, url =>
+        {
+            using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
+        })) dialog.ShowDialog();
+    }
+
+    internal static Form CreateAbout(Icon appIcon, Action<string> openLink)
+    {
+        const string repository = "https://github.com/VictorMurashkin/bsl-live-review";
+        var dialog = new Form {
+            Text = "О программе", Icon = appIcon, StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = SystemFonts.MessageBoxFont
+        };
+        var content = new FlowLayoutPanel {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(16),
+            FlowDirection = FlowDirection.TopDown, WrapContents = false
+        };
+        content.Controls.Add(new Label { Text = "BSL Live Review", AutoSize = true });
+        content.Controls.Add(new Label { Text = "Версия " + Application.ProductVersion, AutoSize = true });
+        var link = new LinkLabel {
+            Text = repository, AutoSize = true, TabStop = true, AccessibleName = "BSL Live Review на GitHub",
+            Margin = new Padding(3, 12, 3, 12)
+        };
+        link.LinkClicked += (sender, args) =>
+        {
+            try { openLink(repository); link.LinkVisited = true; }
+            catch (Win32Exception)
+            {
+                MessageBox.Show(dialog, "Не удалось открыть браузер. Адрес проекта на GitHub" +
+                    Environment.NewLine + repository, "BSL Live Review", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
+        content.Controls.Add(link);
+        var close = new Button { Text = "Закрыть", DialogResult = DialogResult.OK, AutoSize = true, Anchor = AnchorStyles.Right };
+        content.Controls.Add(close);
+        dialog.Controls.Add(content);
+        dialog.AcceptButton = dialog.CancelButton = close;
+        return dialog;
     }
 
     void Post(Action action)

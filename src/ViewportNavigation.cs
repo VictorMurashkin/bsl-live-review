@@ -238,8 +238,6 @@ sealed class ViewportNavigation : IDisposable
     const int PopupStyle = unchecked((int)0x80000000);
     const int ControlKey = 0x11;
     const int SpaceKey = 0x20;
-    const int SignatureKey = 'A';
-    const int QueryKey = 'Q';
 
     [StructLayout(LayoutKind.Sequential)]
     struct Point { public int X, Y; }
@@ -309,9 +307,7 @@ sealed class ViewportNavigation : IDisposable
     readonly uint designerThread;
     readonly ViewportPaintGate gate;
     readonly Action<string> log;
-    readonly Action<DateTimeOffset> formatSelection;
-    readonly Action signatureHelp;
-    readonly Action queryParameters;
+    readonly Action<EditorCommand, DateTimeOffset, bool> shortcut;
     readonly HookCallback keyboard;
     readonly HookCallback mouse;
     readonly ViewportMouseDrag mouseDrag;
@@ -322,24 +318,23 @@ sealed class ViewportNavigation : IDisposable
     volatile EditorClickArea editorClickArea;
     internal volatile bool EditorShortcutsAvailable;
     long caretInput;
-    bool formatKeyHeld;
-    bool formatPending;
+    EditorCommand heldCommand;
+    bool pendingAlt;
+    bool heldAlt;
     int heldCommandKey;
 
     public AnalysisInput LastInput { get { return lastInput; } }
     internal long CaretInput { get { return Interlocked.Read(ref caretInput); } }
 
     public ViewportNavigation(IntPtr designer, IntPtr overlay, ViewportPaintGate gate, Action<string> log,
-        Action<DateTimeOffset> formatSelection, Action signatureHelp, Action queryParameters)
+        Action<EditorCommand, DateTimeOffset, bool> shortcut)
     {
         this.designer = designer;
         this.overlay = overlay;
         designerThread = GetWindowThreadProcessId(designer, IntPtr.Zero);
         this.gate = gate;
         this.log = log;
-        this.formatSelection = formatSelection;
-        this.signatureHelp = signatureHelp;
-        this.queryParameters = queryParameters;
+        this.shortcut = shortcut;
         mouseDrag = new ViewportMouseDrag(gate);
         keyboard = OnKeyboard;
         mouse = OnMouse;
@@ -435,31 +430,17 @@ sealed class ViewportNavigation : IDisposable
         int key = Marshal.ReadInt32(data);
         bool down = type == KeyDown || type == SystemKeyDown;
         bool up = type == KeyUp || type == SystemKeyUp;
-        if (up && formatPending && (key == 0x12 || key == 0xA4 || key == 0xA5))
+        if (up && pendingAlt && (key == 0x12 || key == 0xA4 || key == 0xA5))
         {
-            formatPending = false;
-            if (GetForegroundWindow() == designer)
-            {
-                var released = DateTimeOffset.UtcNow;
-                gate.InterruptFrameRead();
-                formatSelection(released);
-            }
-        }
-        if (key == 'F' && formatKeyHeld)
-        {
-            if (up) formatKeyHeld = false;
-            return new IntPtr(1);
+            pendingAlt = false;
+            DispatchShortcut(true);
         }
         if (heldCommandKey != 0 && key == heldCommandKey)
         {
             if (up)
             {
                 heldCommandKey = 0;
-                if (GetForegroundWindow() == designer && EditorShortcutsAvailable)
-                {
-                    if (key == QueryKey) queryParameters();
-                    else signatureHelp();
-                }
+                if (!heldAlt) DispatchShortcut(false);
             }
             return new IntPtr(1);
         }
@@ -468,21 +449,16 @@ sealed class ViewportNavigation : IDisposable
             bool control = GetAsyncKeyState(ControlKey) < 0;
             bool alt = GetAsyncKeyState(0x12) < 0;
             bool shift = GetAsyncKeyState(0x10) < 0;
-            if (key == 'F' && EditorShortcutsAvailable && IsFormatShortcut(key,
-                alt || (Marshal.ReadInt32(data, 2 * sizeof(int)) & AltDownFlag) != 0, control, shift,
-                GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0))
-            {
-                formatKeyHeld = true;
-                formatPending = true;
-                return new IntPtr(1);
-            }
-            if (EditorShortcutsAvailable && heldCommandKey == 0 && (key == SignatureKey || key == QueryKey))
+            if (EditorShortcutsAvailable && heldCommandKey == 0 && !pendingAlt)
             {
                 bool windows = GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0;
-                if (IsSignatureShortcut(key, alt, control, shift, windows) ||
-                    IsQueryShortcut(key, alt, control, shift, windows))
+                bool withAlt = alt || (Marshal.ReadInt32(data, 2 * sizeof(int)) & AltDownFlag) != 0;
+                var command = EditorShortcuts.Current.Match(key, withAlt, control, shift, windows);
+                if (command.HasValue)
                 {
+                    heldCommand = command.Value;
                     heldCommandKey = key;
+                    heldAlt = pendingAlt = withAlt;
                     return new IntPtr(1);
                 }
             }
@@ -504,19 +480,11 @@ sealed class ViewportNavigation : IDisposable
         return CallNextHookEx(IntPtr.Zero, code, message, data);
     }
 
-    internal static bool IsFormatShortcut(int key, bool alt, bool control, bool shift, bool windows)
+    void DispatchShortcut(bool alt)
     {
-        return key == 'F' && alt && !control && !shift && !windows;
-    }
-
-    internal static bool IsQueryShortcut(int key, bool alt, bool control, bool shift, bool windows)
-    {
-        return key == QueryKey && !alt && control && shift && !windows;
-    }
-
-    internal static bool IsSignatureShortcut(int key, bool alt, bool control, bool shift, bool windows)
-    {
-        return key == SignatureKey && !alt && control && shift && !windows;
+        if (GetForegroundWindow() != designer || !EditorShortcutsAvailable) return;
+        if (alt) gate.InterruptFrameRead();
+        shortcut(heldCommand, DateTimeOffset.UtcNow, alt);
     }
 
     internal static bool InvalidatesFrame(int key)

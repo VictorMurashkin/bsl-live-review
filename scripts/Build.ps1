@@ -16,7 +16,7 @@ $references = @(
     "/r:$framework\WPF\WindowsBase.dll"
 )
 
-$previewSources = @('/resource:.\src\BslLiveReview.ico,BslLiveReview.ico', '.\src\AnalysisSchedule.cs', '.\src\LivePreview.cs', '.\src\ViewportNavigation.cs', '.\src\TypoDisplaySpan.cs', '.\src\ConfiguratorSelection.cs', '.\src\DiagnosticsWindow.cs', '.\src\BslPreviewColoring.cs', '.\src\PreviewFonts.cs', '.\src\BslLanguageClient.cs', '.\src\PreviewLaunch.cs', '.\src\JavaRuntime.cs', '.\src\ModuleEdits.cs', '.\src\QueryParameters.cs', '.\src\RemarkBaseline.cs', '.\src\DiagnosticSettings.cs', '.\src\DiagnosticSettingsDialog.cs', '/resource:.\src\DiagnosticRules.json,DiagnosticRules.json')
+$previewSources = @('/resource:.\src\BslLiveReview.ico,BslLiveReview.ico', '.\src\AnalysisSchedule.cs', '.\src\LivePreview.cs', '.\src\ViewportNavigation.cs', '.\src\EditorShortcuts.cs', '.\src\TypoDisplaySpan.cs', '.\src\ConfiguratorSelection.cs', '.\src\DiagnosticsWindow.cs', '.\src\BslPreviewColoring.cs', '.\src\PreviewFonts.cs', '.\src\BslLanguageClient.cs', '.\src\PreviewLaunch.cs', '.\src\JavaRuntime.cs', '.\src\ModuleEdits.cs', '.\src\CommentTags.cs', '.\src\ModuleComparison.cs', '.\src\QueryParameters.cs', '.\src\RemarkBaseline.cs', '.\src\DiagnosticSettings.cs', '.\src\DiagnosticSettingsDialog.cs', '/resource:.\src\DiagnosticRules.json,DiagnosticRules.json')
 Push-Location -LiteralPath $root
 try {
     $intermediate = Join-Path $runtime ('desktop-obj-' + [guid]::NewGuid().ToString('N'))
@@ -31,7 +31,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "PreviewLaunchTest compilation failed ($LASTEXITCODE)." }
         & $compiler /nologo /utf8output /codepage:65001 /platform:x64 /main:ConfiguratorSelectionTest "/out:$runtime\ConfiguratorSelectionTest.exe" @references /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll .\tests\ConfiguratorSelectionTest.cs @previewSources
         if ($LASTEXITCODE -ne 0) { throw "ConfiguratorSelectionTest compilation failed ($LASTEXITCODE)." }
-        & $compiler /nologo /utf8output /codepage:65001 /platform:x64 "/out:$runtime\ViewportPaintGateTest.exe" @references .\tests\ViewportPaintGateTest.cs .\src\ViewportNavigation.cs .\src\TypoDisplaySpan.cs .\src\AnalysisSchedule.cs
+        & $compiler /nologo /utf8output /codepage:65001 /platform:x64 "/out:$runtime\ViewportPaintGateTest.exe" @references .\tests\ViewportPaintGateTest.cs .\src\ViewportNavigation.cs .\src\EditorShortcuts.cs .\src\TypoDisplaySpan.cs .\src\AnalysisSchedule.cs
         if ($LASTEXITCODE -ne 0) { throw "ViewportPaintGateTest compilation failed ($LASTEXITCODE)." }
         & $compiler /nologo /utf8output /codepage:65001 /platform:x64 "/out:$runtime\LspClientProbe.exe" /r:System.Web.Extensions.dll .\tests\LspClientProbe.cs .\src\BslLanguageClient.cs
         if ($LASTEXITCODE -ne 0) { throw "LspClientProbe compilation failed ($LASTEXITCODE)." }
