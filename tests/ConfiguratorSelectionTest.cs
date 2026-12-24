@@ -14,9 +14,143 @@ static class ConfiguratorSelectionTest
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     static extern int GetWindowStyle(IntPtr window, int index);
 
+    static void CheckComparisonLayout()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".txt");
+        const string before = "А = 1;", after = "А = 2;";
+        var edits = new RemarkBaseline(before, new Diagnostic[0]).Reversions(after);
+        Func<ModuleComparison> create = () =>
+            new ModuleComparison(new ComparisonPlan(before, after), edits, new PreviewFonts(), path);
+        try
+        {
+            using (var owner = new Form())
+            {
+                owner.Show();
+                var screen = Screen.AllScreens.FirstOrDefault(x => x.WorkingArea.Left < 0) ?? Screen.PrimaryScreen;
+                var area = screen.WorkingArea;
+                var target = new Rectangle(area.Left + 24, area.Top + 37, 960, 510);
+                if (!area.Contains(target)) return;
+                using (var first = create())
+                {
+                    first.Shown += (s,e) => { first.Bounds = target; first.Close(); };
+                    first.ShowDialog(owner);
+                }
+                Rectangle actual = Rectangle.Empty;
+                using (var second = create())
+                {
+                    second.Shown += (s,e) => { actual = second.Bounds; second.WindowState = FormWindowState.Maximized; second.Close(); };
+                    second.ShowDialog();
+                }
+                Expect(actual == target, "Comparison restores size and position without owner: " + actual);
+                bool maximized = false;
+                using (var third = create())
+                {
+                    third.Shown += (s,e) => {
+                        maximized = third.WindowState == FormWindowState.Maximized;
+                        third.WindowState = FormWindowState.Normal;
+                        actual = third.Bounds;
+                        third.Close();
+                    };
+                    third.ShowDialog(owner);
+                }
+                Expect(maximized && actual == target, "Maximized comparison keeps normal bounds: " + actual);
+                File.WriteAllLines(path, new[] { "960", "510", "235", "320", "99000", "-98000", "0" });
+                using (var last = create())
+                {
+                    last.Shown += (s,e) => { actual = last.Bounds; last.Close(); };
+                    last.ShowDialog(owner);
+                }
+                Expect(Screen.FromControl(owner).WorkingArea.Contains(actual), "Disconnected monitor fallback");
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    static void CheckAppearance()
+    {
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".txt");
+        var old = ReviewTheme.Current;
+        try
+        {
+            Expect(ReviewTheme.Load(path) == ReviewTheme.All[0], "Default theme");
+            File.WriteAllText(path, "unknown");
+            Expect(ReviewTheme.Load(path) == ReviewTheme.All[0], "Invalid theme");
+            using (var menu = ReviewTheme.Menu(path))
+            using (var form = new ReviewForm())
+            using (var second = new ReviewForm())
+            {
+                var code = new RichTextBox { BackColor = Color.Navy, Text = "Запрос" };
+                var action = new Button { Text = "Применить" };
+                form.Controls.Add(code);
+                second.Controls.Add(action);
+                form.Show();
+                second.Show();
+                var size = form.Size;
+                var font = code.Font;
+                Expect(menu.DropDownItems.Count == 5, "Five themes");
+                foreach (ToolStripMenuItem item in menu.DropDownItems)
+                {
+                    item.PerformClick();
+                    var theme = ReviewTheme.Load(path);
+                    Expect(theme.Name == item.Text && item.Checked &&
+                        menu.DropDownItems.Cast<ToolStripMenuItem>().Count(i => i.Checked) == 1, "Menu selection saved");
+                    Expect(form.BackColor == theme.Surface && second.BackColor == theme.Surface &&
+                        action.FlatAppearance.BorderColor == theme.Border, "Both open windows updated");
+                    Expect(code.BackColor == Color.Navy && code.Text == "Запрос" && code.Font.Equals(font)
+                        && form.Size == size, "Code and dimensions unchanged");
+                }
+            }
+        }
+        finally { ReviewTheme.Select(old); File.Delete(path); }
+    }
+
     [STAThread]
     static void Main()
     {
+        CheckAppearance();
+        CheckComparisonLayout();
+        Expect(ModuleHistory.FirstChangedLine("А\r\nБ", "А\r\nВ") == 2 &&
+            ModuleHistory.FirstChangedLine("А\nБ", "А\n") == 2 &&
+            ModuleHistory.FirstChangedLine("А\n", "А\nБ") == 2 &&
+            ModuleHistory.FirstChangedLine("А", "А") == 0, "First changed line for edit, delete and append");
+        var timed = new ModuleHistory();
+        timed.Observe("Старт", 0);
+        timed.Observe("А", 100);
+        timed.Observe("Б", 1000);
+        timed.Tick("Б", 30999);
+        Expect(timed.Entries.Count == 1, "Edits are grouped until idle");
+        timed.Tick("Б", 31000);
+        Expect(timed.Entries.Count == 2 && timed.Entries[0].Text == "Б", "Thirty seconds after last edit");
+        for (int i = 0; i <= 30; i++)
+        {
+            timed.Observe(i.ToString(), 40000 + i * 10000);
+            timed.Tick(i.ToString(), 40000 + i * 10000);
+            Expect(timed.Entries.Count == (i == 30 ? 3 : 2), "Continuous edits use five-minute checkpoints");
+        }
+        timed.Observe("А", 350000);
+        timed.Record("А", "Ctrl+S");
+        timed.Tick("А", 390000);
+        Expect(timed.Entries.Count == 4 && timed.Entries[0].Reason == "Ctrl+S", "Immediate save cancels idle timer");
+        timed.Observe("В", 391000);
+        timed.Observe("А", 392000);
+        timed.Tick("А", 423000);
+        Expect(timed.Entries.Count == 4, "Undo to last snapshot does not add a duplicate");
+        var history = new ModuleHistory(3, 20);
+        history.Observe("Я", 0);
+        var firstVersion = history.Entries.Single();
+        history.Record("А", "test");
+        history.Record("Б", "test");
+        history.Record("В", "test");
+        Expect(history.Entries.Select(v => v.Text).SequenceEqual(new[] { "В", "Б", "Я" }), "Keep opening version");
+        history.Record("1234567890", "test");
+        Expect(!history.Contains(firstVersion) && history.Entries.Count == 1, "Budget overrides pinning");
+        history.Observe("12345678901", 500);
+        Expect(history.Entries.Count == 0 && history.TooLarge, "Oversized source cannot leave stale versions");
+        history.Observe("Код", 600);
+        var saved = history.Entries.Single();
+        history.Clear();
+        history.Observe("Код", 700);
+        Expect(!history.Contains(saved) && !history.TooLarge, "Different editor");
         string opened = null;
         using (var about = PreviewTray.CreateAbout(SystemIcons.Application, url => opened = url))
         {
@@ -63,6 +197,12 @@ static class ConfiguratorSelectionTest
         var editor = new Rect(160, 100, 600, 400);
         var formViewport = new Rect(161, 101, 598, 375);
         var caption = new Rect(156, 77, 608, 427);
+        var document85 = new Rect(30, 147, 2212, 892);
+        var backing85 = new Rect(2, 100, 2556, 1255);
+        Expect(LivePreview.CanBeBackingPane(4, backing85, document85), "Floating MDI module");
+        Expect(LivePreview.CanBeBackingPane(4, backing85, backing85), "Maximized MDI module");
+        Expect(!LivePreview.CanBeBackingPane(4, new Rect(35, 100, 2556, 1255), document85), "Partial overlap");
+        Expect(!LivePreview.CanBeBackingPane(2, backing85, document85), "Inner editor pane");
         Expect(LivePreview.HasModuleLayout(editor, editor, editor, editor), "Application module");
         Expect(LivePreview.HasModuleLayout(formViewport, editor, editor, editor), "Managed form module");
         Expect(!LivePreview.HasModuleLayout(editor, editor, editor, caption), "Plain text document");
@@ -103,6 +243,22 @@ static class ConfiguratorSelectionTest
             list.SelectedIndices.Add(0);
             var explanation = split.Panel2.Controls.OfType<TextBox>().Single();
             Expect(explanation.Text == "First", "Selecting a virtual row resolves its current diagnostic");
+            panel.Show();
+            list.SelectedIndices.Add(0);
+            var savedTheme = ReviewTheme.Current;
+            try
+            {
+                foreach (var choice in ReviewTheme.All)
+                {
+                    var thread = new System.Threading.Thread(() => ReviewTheme.Select(choice));
+                    thread.Start();
+                    thread.Join();
+                    System.Windows.Forms.Application.DoEvents();
+                    Expect(panel.BackColor == choice.Surface && list.SelectedIndices.Count == 1 &&
+                        list.SelectedIndices[0] == 0 && explanation.Text == "First", "Tray thread retains selected remark");
+                }
+            }
+            finally { ReviewTheme.Select(savedTheme); }
             panel.UpdateReport(report, new[] { report.diagnostics[0] }, true, true);
             Expect(rows.Count == 1 && rows[0].SubItems[0].Text == "81", "The panel filters the original report without replacing the revision");
             panel.UpdateReport(report);
@@ -173,7 +329,7 @@ static class ConfiguratorSelectionTest
                     ExpectColor(pane, "EndIf", Color.Red);
                 }
                 var picker = PalettePicker(preview);
-                Expect(picker.Items.Count == 3 && picker.SelectedIndex == 0, "The default palette is the classic Configurator");
+                Expect(picker.Items.Count == 16 && picker.SelectedIndex == 0, "The default palette is the classic Configurator");
                 picker.SelectedIndex = 1;
                 Expect(panes.All(pane => pane.BackColor.ToArgb() == Color.FromArgb(255, 251, 240).ToArgb()),
                     "Infostart light sets the background in both panes");
@@ -187,6 +343,24 @@ static class ConfiguratorSelectionTest
             }
             using (var reopened = new ModuleEditPreview(code, previewItems, palettePath))
                 Expect(PalettePicker(reopened).SelectedIndex == 2, "The selected palette restores from disk");
+            var sample = "ВЫБРАТЬ &Дата КАК Дата, Т.Из, 1, \"строка\" // текст\nИЗ Т";
+            foreach (var theme in BslPreviewPalette.Choices)
+            {
+                theme.Save(palettePath);
+                Expect(BslPreviewPalette.Load(palettePath) == theme, "Unique saved palette " + theme);
+                using (var query = new RichTextBox())
+                {
+                    query.Rtf = BslPreviewColoring.ToRtf(sample, query.Font, theme, query: true);
+                    Expect(query.Text == sample, "Query content unchanged in " + theme);
+                    if (theme.ToString() == "GitHub Dark")
+                    {
+                        ExpectColor(query, "ВЫБРАТЬ", Color.FromArgb(255, 123, 114));
+                        ExpectColor(query, "&Дата", Color.FromArgb(121, 192, 255));
+                        ExpectColor(query, "Из,", Color.FromArgb(121, 192, 255));
+                        ExpectColor(query, "// текст", Color.FromArgb(139, 148, 158));
+                    }
+                }
+            }
             File.WriteAllText(palettePath, "unknown");
             using (var reopened = new ModuleEditPreview(code, previewItems, palettePath))
                 Expect(PalettePicker(reopened).SelectedIndex == 0, "An unknown palette falls back to the Configurator");

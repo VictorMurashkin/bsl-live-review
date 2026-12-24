@@ -41,7 +41,8 @@ if ($launchers.Count -ne 1 -or $launchers[0].Directory.Name -cne 'BSL Live Revie
 }
 if ($files.Extension -match '^\.(bat|cmd|ps1|py)$') { throw "Unexpected script in the extracted MSI. Log: $log" }
 $package = $launchers[0].Directory.FullName
-foreach ($file in 'LIBRARIES.csv', 'SOURCES.csv', 'INSTALL.md', 'PORTABLE.md', 'USER-GUIDE.md', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'java\bin\java.exe') {
+foreach ($file in 'LIBRARIES.csv', 'SOURCES.csv', 'INSTALL.md', 'PORTABLE.md', 'USER-GUIDE.md',
+        'images\remarks.png', 'images\module-history.png', 'images\module-comparison.png', 'images\query-view.png', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'java\bin\java.exe') {
     $item = Get-Item -LiteralPath (Join-Path $package $file)
     if ($item.PSIsContainer -or !$item.Length) { throw "Expected a nonempty packaged file: $file" }
 }

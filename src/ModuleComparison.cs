@@ -152,7 +152,7 @@ sealed class ComparisonPlan
     }
 }
 
-sealed class ModuleComparison : Form
+sealed class ModuleComparison : ReviewForm
 {
     [DllImport("user32.dll")]
     static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr unused, ref Point point);
@@ -162,7 +162,7 @@ sealed class ModuleComparison : Form
     readonly CheckBox changed = new CheckBox { Text = "Только изменённые", Dock = DockStyle.Top, AutoSize = true };
     readonly RichTextBox original = Pane("Исходный текст"), current = Pane("Текущий текст");
     readonly ComboBox lines = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox themes = new ComboBox { Width = 145, DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox themes = new ComboBox { AccessibleName = "Палитра", Width = 205, DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Button restore = new Button { AutoSize = true };
     readonly Button single = new Button { Text = "Вернуть строку", AutoSize = true };
     readonly Button previous = new Button { Text = "Назад", AutoSize = true };
@@ -171,7 +171,7 @@ sealed class ModuleComparison : Form
     readonly ComparisonPlan plan;
     readonly EditPreviewItem[] edits;
     readonly Font codeFont;
-    readonly string settings = Path.Combine(Path.GetDirectoryName(BslPreviewPalette.SettingsPath), "comparison.txt");
+    readonly string settings;
     bool syncing;
     internal EditPreviewItem Selected;
 
@@ -187,8 +187,9 @@ sealed class ModuleComparison : Form
         panel.Controls.Add(new Label { Text = pane.AccessibleName, Dock = DockStyle.Top, Height = 25 });
     }
 
-    internal ModuleComparison(ComparisonPlan plan, EditPreviewItem[] edits, PreviewFonts fonts)
+    internal ModuleComparison(ComparisonPlan plan, EditPreviewItem[] edits, PreviewFonts fonts, string settingsPath = null)
     {
+        settings = settingsPath ?? Path.Combine(Path.GetDirectoryName(BslPreviewPalette.SettingsPath), "comparison.txt");
         this.plan = plan;
         this.edits = edits;
         Text = "Сравнение с исходным состоянием — BSL Live Review";
@@ -404,12 +405,25 @@ sealed class ModuleComparison : Form
     void RestoreLayout()
     {
         int tree = 235, split = -1;
-        var area = Screen.FromControl(Owner ?? this).WorkingArea;
+        var area = (Owner == null ? Screen.FromPoint(Cursor.Position) : Screen.FromControl(Owner)).WorkingArea;
+        Point? position = null;
+        bool maximize = false;
         try
         {
             var values = File.ReadAllLines(settings).Select(int.Parse).ToArray();
-            if (values.Length == 4 && values.All(v => v > 0))
+            if ((values.Length == 4 || values.Length == 7) && values.Take(4).All(v => v > 0))
             {
+                if (values.Length == 7)
+                {
+                    var point = new Point(values[4], values[5]);
+                    var screen = Screen.AllScreens.FirstOrDefault(s => s.Bounds.Contains(point));
+                    if (screen != null)
+                    {
+                        area = screen.WorkingArea;
+                        position = point;
+                    }
+                    maximize = values[6] == 1;
+                }
                 Size = new Size(Math.Min(area.Width, values[0]), Math.Min(area.Height, values[1]));
                 tree = values[2]; split = values[3];
             }
@@ -418,19 +432,25 @@ sealed class ModuleComparison : Form
         catch (UnauthorizedAccessException) { }
         catch (FormatException) { }
         catch (OverflowException) { }
-        Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2),
-            area.Top + Math.Max(0, (area.Height - Height) / 2));
+        Size = new Size(Math.Min(area.Width, Width), Math.Min(area.Height, Height));
+        var origin = position ?? new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+        Location = new Point(Math.Max(area.Left, Math.Min(origin.X, area.Right - Width)),
+            Math.Max(area.Top, Math.Min(origin.Y, area.Bottom - Height)));
+        if (maximize) WindowState = FormWindowState.Maximized;
         outer.SplitterDistance = Math.Max(120, Math.Min(outer.Width - 350, tree));
         panes.SplitterDistance = Math.Max(130, Math.Min(panes.Width - 130, split < 0 ? panes.Width / 2 : split));
     }
 
     void SaveLayout()
     {
-        if (WindowState != FormWindowState.Normal) return;
+        var normal = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        if (normal.Width <= 0 || normal.Height <= 0) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settings));
-            File.WriteAllLines(settings, new[] { Width, Height, outer.SplitterDistance, panes.SplitterDistance }.Select(v => v.ToString()));
+            File.WriteAllLines(settings, new[] { normal.Width, normal.Height, outer.SplitterDistance,
+                panes.SplitterDistance, normal.X, normal.Y, WindowState == FormWindowState.Maximized ? 1 : 0 }
+                .Select(v => v.ToString()));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

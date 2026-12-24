@@ -19,6 +19,14 @@ static class PreviewLaunchTest
             var mark = new System.Drawing.Rectangle(20, 10, 50, 20);
             var last = new System.Drawing.Rectangle(110, 10, 10, 20);
             Check(LivePreview.InlineArea(last, mark, clip, 12).Left == 132, "gap after code");
+            var rows = new System.Collections.Generic.Dictionary<int, Rectangle>();
+            LivePreview.IncludeRow(rows, System.Windows.Rect.Empty);
+            LivePreview.IncludeRow(rows, new System.Windows.Rect(-190, 10, 310, 20));
+            Check(rows.Count == 1 && LivePreview.InlineArea(rows[10], mark, clip, 12).Left == 132,
+                "Whole-row and last-character geometry agree on a secondary monitor");
+            LivePreview.IncludeRow(rows, new System.Windows.Rect(130, 10, 10, 20));
+            LivePreview.IncludeRow(rows, new System.Windows.Rect(150, 10, 10, 20));
+            Check(rows[10].IsEmpty, "Split rows always require exact last-character geometry");
             last.X = 310;
             Check(LivePreview.InlineArea(last, mark, clip, 12).IsEmpty, "narrow editor");
             last.X = 110;

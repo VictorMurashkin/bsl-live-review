@@ -122,7 +122,7 @@ sealed class PreviewFonts
     }
 }
 
-sealed class FontSettingsDialog : Form
+sealed class FontSettingsDialog : ReviewForm
 {
     static readonly string[] styleLabels = { "Обычный", "Полужирный", "Курсив", "Полужирный курсив", "Подчёркнутый", "Зачёркнутый" };
     readonly ComboBox[] families;

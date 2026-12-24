@@ -6,7 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 
-sealed class DiagnosticSettingsDialog : Form
+sealed class DiagnosticSettingsDialog : ReviewForm
 {
     internal const string MenuText = "Настройка замечаний…";
     static readonly string[] ModeLabels = { "По умолчанию", "Включено", "Выключено" };
@@ -26,7 +26,7 @@ sealed class DiagnosticSettingsDialog : Form
     readonly Dictionary<DiagnosticRule, Dictionary<string, string>> inputs = new Dictionary<DiagnosticRule, Dictionary<string, string>>();
     readonly TextBox search = new TextBox { Dock = DockStyle.Fill, AccessibleName = "Название или код правила" };
     readonly ComboBox groups = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Группа правил" };
-    readonly ListView rules = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
+    readonly ListView rules = new ReviewListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false };
     readonly Label count = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
     readonly Label description = new Label { Dock = DockStyle.Fill, AutoEllipsis = true };
     readonly ComboBox mode = new ComboBox { Width = 180, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Состояние правила" };
@@ -215,6 +215,7 @@ sealed class DiagnosticSettingsDialog : Form
             {
                 var check = new CheckBox { Checked = bool.Parse(value), AutoSize = true, Anchor = AnchorStyles.Left, AccessibleName = definition.Label };
                 check.CheckedChanged += (sender, args) => SetInput(rule, name, check.Checked.ToString());
+                ReviewTheme.Current.Apply(check);
                 fields.Controls.Add(check, 1, index);
             }
             else

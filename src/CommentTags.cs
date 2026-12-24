@@ -83,7 +83,7 @@ sealed class CommentTag
     }
 }
 
-sealed class CommentTagsDialog : Form
+sealed class CommentTagsDialog : ReviewForm
 {
     readonly DataGridView grid = new DataGridView {
         Dock = DockStyle.Fill, AutoGenerateColumns = false, RowHeadersVisible = false,

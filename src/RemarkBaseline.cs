@@ -28,6 +28,106 @@ sealed class NewRemarks
     }
 }
 
+// Only immutable source strings are retained. A version is valid by identity, never by text.
+sealed class ModuleHistory
+{
+    internal sealed class Entry
+    {
+        internal readonly string Text;
+        internal readonly DateTimeOffset Time = DateTimeOffset.Now;
+        internal readonly int Number;
+        internal readonly int FirstChange;
+        internal readonly string Reason;
+        internal Entry(string text, int number, int firstChange, string reason)
+        {
+            Text = text;
+            Number = number;
+            FirstChange = firstChange;
+            Reason = reason;
+        }
+        public override string ToString() { return "№ " + Number + "   ·   " + Time.ToString("dd.MM HH:mm:ss") +
+            "   ·   " + Text.Length.ToString("N0") + " симв." +
+            "   ·   " + Reason + (FirstChange == 0 ? "" : "   ·   со стр. " + FirstChange); }
+    }
+
+    readonly List<Entry> entries = new List<Entry>();
+    readonly int limit, byteLimit;
+    int bytes, number;
+    long firstEdit = -1, lastEdit;
+    internal readonly System.Collections.ObjectModel.ReadOnlyCollection<Entry> Entries;
+    internal bool TooLarge { get; private set; }
+    internal ModuleHistory(int limit = 100, int byteLimit = 64 * 1024 * 1024)
+    {
+        if (limit < 1 || byteLimit < 1) throw new ArgumentOutOfRangeException();
+        this.limit = limit;
+        this.byteLimit = byteLimit;
+        Entries = entries.AsReadOnly();
+    }
+
+    internal bool Contains(Entry entry) { return entries.Contains(entry); }
+
+    internal void Clear()
+    {
+        entries.Clear();
+        bytes = number = 0;
+        firstEdit = -1;
+        TooLarge = false;
+    }
+
+    internal static int FirstChangedLine(string before, string after)
+    {
+        if (before == null || ReferenceEquals(before, after)) return 0;
+        int line = 1;
+        for (int i = 0; i < Math.Min(before.Length, after.Length); i++)
+        {
+            if (before[i] != after[i]) return line;
+            if (before[i] == '\n') line++;
+        }
+        return before.Length == after.Length ? 0 : line;
+    }
+
+    // Called only when the editor text changes. Scrolling and analysis never reset these clocks.
+    internal void Observe(string text, long now)
+    {
+        if (entries.Count == 0 || text.Length > byteLimit / 2)
+        {
+            Record(text, "Открытие модуля");
+            return;
+        }
+        if (entries[0].Text == text) { firstEdit = -1; return; }
+        if (firstEdit < 0) firstEdit = now;
+        lastEdit = now;
+    }
+
+    internal void Tick(string text, long now)
+    {
+        if (firstEdit < 0) return;
+        if (now - lastEdit >= 30000) Record(text, "Пауза 30 секунд");
+        else if (now - firstEdit >= 300000) Record(text, "Автосохранение через 5 минут");
+    }
+
+    internal bool Record(string text, string reason)
+    {
+        firstEdit = -1;
+        if (text.Length > byteLimit / 2) { Clear(); TooLarge = true; return false; }
+        if (entries.Count != 0 && entries[0].Text == text) return false;
+        int firstChange = entries.Count == 0 ? 0 : FirstChangedLine(entries[0].Text, text);
+        TooLarge = false;
+        int size = text.Length * 2;
+        while (entries.Count >= limit || bytes > byteLimit - size)
+        {
+            int last = entries.Count - 1;
+            if (last > 0 && entries[last].Number == 1 && entries[last].Text.Length * 2 <= byteLimit - size)
+                last--;
+            bytes -= entries[last].Text.Length * 2;
+            entries.RemoveAt(last);
+        }
+        entries.Insert(0, new Entry(text, ++number, firstChange, reason));
+        bytes += size;
+        return true;
+    }
+}
+
 sealed class RemarkBaseline
 {
     readonly string source;

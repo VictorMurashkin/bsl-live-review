@@ -78,7 +78,7 @@ sealed class EditorShortcuts
     }
 }
 
-sealed class ShortcutDialog : Form
+sealed class ShortcutDialog : ReviewForm
 {
     readonly CheckBox[] enabledCommands = new CheckBox[4];
     readonly ComboBox[] modifiers = new ComboBox[4], letters = new ComboBox[4];

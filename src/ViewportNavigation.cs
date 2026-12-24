@@ -307,6 +307,7 @@ sealed class ViewportNavigation : IDisposable
     readonly uint designerThread;
     readonly ViewportPaintGate gate;
     readonly Action<string> log;
+    readonly Action saveHistory;
     readonly Action<EditorCommand, DateTimeOffset, bool> shortcut;
     readonly HookCallback keyboard;
     readonly HookCallback mouse;
@@ -327,7 +328,7 @@ sealed class ViewportNavigation : IDisposable
     internal long CaretInput { get { return Interlocked.Read(ref caretInput); } }
 
     public ViewportNavigation(IntPtr designer, IntPtr overlay, ViewportPaintGate gate, Action<string> log,
-        Action<EditorCommand, DateTimeOffset, bool> shortcut)
+        Action<EditorCommand, DateTimeOffset, bool> shortcut, Action saveHistory)
     {
         this.designer = designer;
         this.overlay = overlay;
@@ -335,6 +336,7 @@ sealed class ViewportNavigation : IDisposable
         this.gate = gate;
         this.log = log;
         this.shortcut = shortcut;
+        this.saveHistory = saveHistory;
         mouseDrag = new ViewportMouseDrag(gate);
         keyboard = OnKeyboard;
         mouse = OnMouse;
@@ -343,6 +345,11 @@ sealed class ViewportNavigation : IDisposable
     }
 
     internal void SetEditorClickArea(EditorClickArea area) { editorClickArea = area; }
+
+    internal bool IsDesignerSurface(double x, double y)
+    {
+        return WindowFromPoint(new Point { X = (int)x, Y = (int)y }) == designer;
+    }
 
     internal bool IsOverDesigner(double x, double y)
     {
@@ -453,6 +460,8 @@ sealed class ViewportNavigation : IDisposable
             {
                 bool windows = GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0;
                 bool withAlt = alt || (Marshal.ReadInt32(data, 2 * sizeof(int)) & AltDownFlag) != 0;
+                // Observe native Save without consuming the keystroke or touching UIA on the hook thread.
+                if (key == 'S' && control && !shift && !withAlt && !windows) saveHistory();
                 var command = EditorShortcuts.Current.Match(key, withAlt, control, shift, windows);
                 if (command.HasValue)
                 {

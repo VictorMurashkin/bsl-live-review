@@ -15,7 +15,7 @@ sealed class ModuleOutline
     internal ModuleOutline(int revision, ModuleSymbol[] symbols) { Revision = revision; Symbols = symbols; }
 }
 
-sealed class DiagnosticsWindow : Form
+sealed class DiagnosticsWindow : ReviewForm
 {
     internal const string PanelName = "Помощник по модулю";
     const string CodePrompt = "Поставьте каретку на символ или выделите код в редакторе 1С.";
@@ -25,8 +25,9 @@ sealed class DiagnosticsWindow : Form
     [DllImport("user32.dll")]
     static extern bool ClientToScreen(IntPtr window, ref Point point);
 
-    readonly ListView rows = new ListView
+    readonly ListView rows = new ReviewListView
     {
+        SeverityColumn = 3,
         Dock = DockStyle.Fill,
         View = View.Details,
         FullRowSelect = true,
@@ -188,6 +189,7 @@ sealed class DiagnosticsWindow : Form
         tabs.TabPages.Add(toolsTab);
         SetupQueries();
         SetupTasks();
+        SetupHistory();
         var codeActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, MinimumSize = new Size(0, 67) };
         var inspect = new Button { Text = "Справка о методе", AutoSize = true };
         RefreshShortcuts();
@@ -279,6 +281,7 @@ sealed class DiagnosticsWindow : Form
         panelFonts[4] = settings.Apply(FontRole.FormattingCode, panelFonts[4], font => queryText.Font = font);
         panelFonts[3] = settings.Apply(FontRole.RemarkDescription, panelFonts[3], font => explanation.Font = font);
         ResumeLayout(true);
+        if (queries.SelectedItem != null) RenderQuery();
         if (openPreview != null) openPreview.ApplyCodeFont(settings);
     }
 
@@ -434,31 +437,99 @@ sealed class DiagnosticsWindow : Form
 
     internal Task CompareFromEditor() { return RunCommand(status, CompareBaseline); }
 
+    readonly TabPage historyTab = new TabPage("История") { Padding = new Padding(6) };
+    readonly ListBox versions = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true };
+    readonly Button compareVersion = new Button { Text = "Сравнить с текущим текстом…", AutoSize = true, Enabled = false };
+    readonly Label historyStatus = new Label { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0,4,0,6) };
+    ModuleHistory.Entry latest;
+    bool oversized;
+
+    void SetupHistory()
+    {
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+        var remember = new Button { Text = "Запомнить версию", AutoSize = true };
+        remember.Click += async (s,e) => await RunCommand(historyStatus, async editor =>
+        {
+            await editor.WaitForEditor();
+            bool added = editor.RememberVersion();
+            UpdateHistory(editor);
+            if (!editor.History.TooLarge)
+                historyStatus.Text = added ? "Версия запомнена." : "Текст уже запомнен.";
+        });
+        bar.Controls.Add(remember);
+        bar.Controls.Add(compareVersion);
+        versions.SelectedIndexChanged += (s,e) => compareVersion.Enabled = versions.SelectedIndex >= 0;
+        compareVersion.Click += async (s,e) =>
+        {
+            var entry = versions.SelectedItem as ModuleHistory.Entry;
+            if (entry != null) await RunCommand(historyStatus, editor => CompareVersion(editor, entry));
+        };
+        versions.DoubleClick += (s,e) => compareVersion.PerformClick();
+        historyTab.Controls.AddRange(new Control[] { versions, bar, historyStatus });
+        tabs.TabPages.Add(historyTab);
+    }
+
+    void UpdateHistory(LivePreview editor)
+    {
+        var history = editor.History;
+        var head = history.Entries.FirstOrDefault();
+        if (latest == head && oversized == history.TooLarge && historyStatus.Text.Length != 0) return;
+        oversized = history.TooLarge;
+        latest = head;
+        var selection = versions.SelectedItem as ModuleHistory.Entry;
+        versions.BeginUpdate();
+        try
+        {
+            versions.Items.Clear();
+            foreach (var entry in history.Entries) versions.Items.Add(entry);
+            if (versions.Items.Count != 0)
+                versions.SelectedIndex = selection == null ? 0 : Math.Max(0, versions.Items.IndexOf(selection));
+            compareVersion.Enabled = versions.SelectedIndex >= 0;
+        }
+        finally { versions.EndUpdate(); }
+        historyStatus.Text = oversized ? "Модуль превышает лимит истории (64 МиБ)." :
+            head == null ? "Откройте модуль." :
+            "Выберите версию для сравнения. При смене редактора история очищается.";
+    }
+
     async Task CompareBaseline(LivePreview editor)
     {
+        await CompareVersion(editor, null);
+    }
+
+    async Task CompareVersion(LivePreview editor, ModuleHistory.Entry entry)
+    {
+        var feedback = entry == null ? status : historyStatus;
         var baseline = editor.Baseline;
         var expected = editor.CurrentReport;
-        if (baseline == null || expected == null) throw new InvalidOperationException("Перед правкой откройте «Помощник по модулю» → «Замечания» и нажмите «Запомнить исходное состояние».");
+        if (entry != null && (!editor.History.Contains(entry) || expected == null))
+            throw new InvalidOperationException("Дождитесь проверки и выберите версию ещё раз.");
+        if (entry == null && (baseline == null || expected == null)) throw new InvalidOperationException("Перед правкой откройте «Помощник по модулю» → «Замечания» и нажмите «Запомнить исходное состояние».");
         await editor.WaitForEditor();
         var module = editor.CaptureModule();
-        var result = await Task.Run(() => Tuple.Create(baseline.Reversions(module.Source),
-            new ComparisonPlan(baseline.Source, module.Source)));
+        var result = await Task.Run(() =>
+        {
+            var original = entry == null ? baseline : new RemarkBaseline(entry.Text, new Diagnostic[0]);
+            return Tuple.Create(original.Reversions(module.Source), new ComparisonPlan(original.Source, module.Source));
+        });
         var items = result.Item1;
         if (IsDisposed) return;
-        if (editor.IsDisposed || expected != editor.CurrentReport || baseline != editor.Baseline)
+        if (editor.IsDisposed || expected != editor.CurrentReport ||
+            (entry == null ? baseline != editor.Baseline : !editor.History.Contains(entry)))
             throw new InvalidOperationException("Модуль изменился. Повторите сравнение.");
-        if (items.Length == 0) { ReportCommandMessage(status, "Текст совпадает с исходным состоянием."); return; }
-        await ConfirmChanges(editor, module.Revision, module.Source, items, status, false, baseline, result.Item2);
+        if (items.Length == 0) { ReportCommandMessage(feedback, "Текст совпадает с выбранной версией."); return; }
+        await ConfirmChanges(editor, module.Revision, module.Source, items, feedback, false, entry == null ? baseline : null, result.Item2, entry);
     }
 
     async Task ConfirmChanges(LivePreview editor, int revision, string text, EditPreviewItem[] available,
-        Label feedback, bool timing, RemarkBaseline baseline = null, ComparisonPlan comparison = null)
+        Label feedback, bool timing, RemarkBaseline baseline = null, ComparisonPlan comparison = null, ModuleHistory.Entry entry = null)
     {
         var shownReport = editor.CurrentReport;
         EditPreviewItem chosen;
         using (Form dialog = comparison == null ? (Form)new ModuleEditPreview(text, available, fonts: fonts) :
             new ModuleComparison(comparison, available, fonts))
         {
+            if (entry != null) dialog.Text = "Сравнение с версией " + entry + " — BSL Live Review";
             dialog.Icon = Icon;
             dialog.Shown += (sender, args) =>
             {
@@ -470,23 +541,32 @@ sealed class DiagnosticsWindow : Form
             try
             {
                 // A hidden owner would position the preview relative to an invisible form.
-                if (!Visible) dialog.StartPosition = FormStartPosition.CenterScreen;
+                if (!Visible && openPreview != null) dialog.StartPosition = FormStartPosition.CenterScreen;
                 var result = Visible ? dialog.ShowDialog(this) : dialog.ShowDialog();
                 chosen = result != DialogResult.OK ? null : openPreview != null ?
                     openPreview.Selected : ((ModuleComparison)dialog).Selected;
             }
-            finally { ShowingConfirmation = false; openPreview = null; }
+            finally
+            {
+                ShowingConfirmation = false;
+                openPreview = null;
+                if (!IsDisposed) queryPalette.SelectedItem = BslPreviewPalette.Load(BslPreviewPalette.SettingsPath);
+            }
         }
         if (chosen == null) { feedback.Text = "Текст не изменён."; return; }
         if (!ReferenceEquals(editor, activateEditor())) throw new InvalidOperationException("Подключённый Конфигуратор изменился.");
         await editor.WaitForEditor();
+        if (entry != null && !editor.History.Contains(entry))
+            throw new InvalidOperationException("Версия недоступна. Откройте историю ещё раз.");
         if (baseline != null && (baseline != editor.Baseline || shownReport != editor.CurrentReport))
         {
             // The modal preview suspended panel refresh. Catch up before displaying the refusal.
             UpdateReport(editor.CurrentReport, editor.DisplayedRemarks, editor.HasRemarkBaseline, editor.OnlyNewRemarks);
             throw new InvalidOperationException("Текст не изменён. Модуль или исходное состояние изменились. Повторите сравнение.");
         }
-        await editor.ApplyChange(revision, text, chosen.Change);
+        string reason = comparison != null ? "Перед восстановлением" :
+            timing ? "Перед форматированием" : "Перед исправлением";
+        await editor.ApplyChange(revision, text, chosen.Change, reason);
         if (!IsDisposed) feedback.Text = "Изменение применено. Ctrl+Z отменяет правку в Конфигураторе.";
     }
 
@@ -501,8 +581,10 @@ sealed class DiagnosticsWindow : Form
     internal event Action BrowsersRequested;
     readonly TabPage queriesTab = new TabPage("Запросы") { Padding = new Padding(6) };
     readonly ComboBox queries = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly TextBox queryText = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
-        WordWrap = false, ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window };
+    readonly RichTextBox queryText = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true,
+        WordWrap = false, DetectUrls = false, ScrollBars = RichTextBoxScrollBars.Both };
+    readonly ComboBox queryPalette = new ComboBox { AccessibleName = "Палитра", Width = 205,
+        DropDownStyle = ComboBoxStyle.DropDownList };
     readonly TextBox queryNames = new TextBox { Dock = DockStyle.Bottom, Multiline = true, ReadOnly = true,
         ScrollBars = ScrollBars.Vertical, Height = 62 };
     readonly Label queryStatus = new Label { Dock = DockStyle.Top, AutoSize = true, UseMnemonic = false };
@@ -516,13 +598,19 @@ sealed class DiagnosticsWindow : Form
     void SetupQueries()
     {
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
-        actions.Controls.AddRange(new Control[] { jumpQuery, copyQuery, pasteQuery });
+        queryPalette.Items.AddRange(BslPreviewPalette.Choices);
+        queryPalette.SelectedItem = BslPreviewPalette.Load(BslPreviewPalette.SettingsPath);
+        queryPalette.SelectionChangeCommitted += (s,e) =>
+            ((BslPreviewPalette)queryPalette.SelectedItem).Save(BslPreviewPalette.SettingsPath);
+        queryPalette.SelectedIndexChanged += (s,e) => RenderQuery();
+        actions.Controls.AddRange(new Control[] { jumpQuery, copyQuery, pasteQuery,
+            new Label { Text = "Палитра", AutoSize = true, Anchor = AnchorStyles.Left }, queryPalette });
         queriesTab.Controls.AddRange(new Control[] { queryText, queryNames, actions, queries, queryStatus });
         tabs.TabPages.Add(queriesTab);
         queries.SelectedIndexChanged += (s, e) => ShowQuery();
         copyQuery.Click += (s, e) =>
         {
-            try { Clipboard.SetText(queryText.Text); queryStatus.Text = "Текст запроса скопирован."; }
+            try { Clipboard.SetText(((QueryParameters.Entry)queries.SelectedItem).Text); queryStatus.Text = "Текст запроса скопирован."; }
             catch (ExternalException) { queryStatus.Text = "Буфер обмена занят. Повторите копирование."; }
         };
         jumpQuery.Click += async (s, e) => await QueryAction(false);
@@ -530,11 +618,21 @@ sealed class DiagnosticsWindow : Form
         ShowQuery();
     }
 
+    void RenderQuery()
+    {
+        var palette = (BslPreviewPalette)queryPalette.SelectedItem;
+        var item = queries.SelectedItem as QueryParameters.Entry;
+        queryText.BackColor = palette.Background;
+        if (item == null) { queryText.Clear(); return; }
+        queryText.Rtf = BslPreviewColoring.ToRtf(item.Text, queryText.Font, palette, query: true);
+        queryText.Select(0, 0);
+    }
+
     void ShowQuery()
     {
         var item = queries.SelectedItem as QueryParameters.Entry;
         jumpQuery.Enabled = copyQuery.Enabled = pasteQuery.Enabled = item != null;
-        queryText.Text = item == null ? "" : item.Text;
+        RenderQuery();
         queryNames.Text = item == null ? "" :
             "В тексте: " + (item.Required == null ? "проверьте кавычки и параметры" :
                 item.Required.Length == 0 ? "нет" : string.Join(", ", item.Required)) + Environment.NewLine +
@@ -544,7 +642,7 @@ sealed class DiagnosticsWindow : Form
 
     CommentTag[] commentTags = CommentTag.Load(CommentTag.SettingsPath);
     readonly TabPage tasksTab = new TabPage("Пометки") { Padding = new Padding(6) };
-    readonly ListView taskRows = new ListView { Dock = DockStyle.Fill, View = View.Details,
+    readonly ListView taskRows = new ReviewListView { Dock = DockStyle.Fill, View = View.Details,
         FullRowSelect = true, MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable,
         ShowItemToolTips = true, AccessibleName = "Пометки в комментариях" };
     readonly Label taskStatus = new Label { Dock = DockStyle.Top, AutoSize = true, MinimumSize = new Size(0, 24) };
@@ -654,6 +752,7 @@ sealed class DiagnosticsWindow : Form
 
     internal void UpdateBrowsers(LivePreview editor)
     {
+        if (tabs.SelectedTab == historyTab || latest != null) UpdateHistory(editor);
         UpdateQueries(editor);
         UpdateTasks(editor);
     }
@@ -925,7 +1024,7 @@ sealed class EditPreviewItem
     public override string ToString() { return Title; }
 }
 
-sealed class ModuleEditPreview : Form
+sealed class ModuleEditPreview : ReviewForm
 {
     readonly ComboBox choices = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Вариант изменения" };
     internal EditPreviewItem Selected { get { return choices.SelectedItem as EditPreviewItem; } }
@@ -979,7 +1078,7 @@ sealed class ModuleEditPreview : Form
         }
         palettePath = palettePath ?? BslPreviewPalette.SettingsPath;
         var palettePicker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-            AccessibleName = "Палитра", Width = 170 };
+            AccessibleName = "Палитра", Width = 205 };
         palettePicker.Items.AddRange(BslPreviewPalette.Choices);
         palettePicker.SelectedItem = BslPreviewPalette.Load(palettePath);
         var paletteBar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };

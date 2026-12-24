@@ -616,6 +616,7 @@ sealed class PreviewTray : IDisposable
                     menu.Items.Add("Настройка шрифтов…", null, (sender, args) => postToSession(showFonts));
                     if (showDiagnosticSettings != null)
                         menu.Items.Add(DiagnosticSettingsDialog.MenuText, null, (sender, args) => postToSession(showDiagnosticSettings));
+                    menu.Items.Add(ReviewTheme.Menu(ReviewTheme.SettingsPath));
                     menu.Items.Add("О программе", null, (sender, args) => ShowAbout());
                     menu.Items.Add("Выход", null, (sender, args) => postToSession(exit));
 
@@ -645,7 +646,7 @@ sealed class PreviewTray : IDisposable
     internal static Form CreateAbout(Icon appIcon, Action<string> openLink)
     {
         const string repository = "https://github.com/VictorMurashkin/bsl-live-review";
-        var dialog = new Form {
+        var dialog = new ReviewForm {
             Text = "О программе", Icon = appIcon, StartPosition = FormStartPosition.CenterScreen,
             FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Font = SystemFonts.MessageBoxFont

@@ -40,7 +40,8 @@ $launchers = @(Get-ChildItem -LiteralPath $layout -Recurse -File -Filter 'BslLiv
 if ($launchers.Count -ne 1) { throw "Expected one application in the extracted MSI. Log: $log" }
 $payload = $launchers[0].Directory.FullName
 foreach ($file in 'bsl-language-server-1.0.7-exec.jar', 'java\bin\java.exe', 'LIBRARIES.csv',
-        'SOURCES.csv', 'INSTALL.md', 'PORTABLE.md', 'USER-GUIDE.md', 'rule-docs\Typo.md', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt') {
+        'SOURCES.csv', 'INSTALL.md', 'PORTABLE.md', 'USER-GUIDE.md',
+        'images\remarks.png', 'images\module-history.png', 'images\module-comparison.png', 'images\query-view.png', 'rule-docs\Typo.md', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt') {
     $item = Get-Item -LiteralPath (Join-Path $payload $file)
     if ($item.PSIsContainer -or !$item.Length) { throw "Expected a nonempty packaged file: $file" }
 }

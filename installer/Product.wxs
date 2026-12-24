@@ -50,6 +50,16 @@
         <Component Id="ReviewLauncher" Guid="9F1A4F0B-806F-4254-A8CC-419724CB0553">
           <File Id="ReviewExe" Source="$(Payload)\BslLiveReview.exe" KeyPath="yes" />
         </Component>
+        <Directory Id="GuideImagesFolder" Name="images">
+          <Component Id="GuideImages" Guid="31F0D5F8-4921-4F7A-9858-B836E6478461">
+            <File Source="$(sys.SOURCEFILEDIR)..\docs\images\remarks.png" />
+            <File Source="$(sys.SOURCEFILEDIR)..\docs\images\module-history.png" />
+            <File Source="$(sys.SOURCEFILEDIR)..\docs\images\module-comparison.png" />
+            <File Source="$(sys.SOURCEFILEDIR)..\docs\images\query-view.png" />
+            <RemoveFolder Id="RemoveGuideImagesFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\BslLiveReview" Name="GuideImages" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
         <Directory Id="RuleDocsFolder" Name="rule-docs" />
         <Directory Id="SpringLibFolder" Name="lib" />
       </Directory>
@@ -58,6 +68,7 @@
     <Feature Id="ProductFeature" Title="BSL Live Review">
       <ComponentRef Id="Application" />
       <ComponentRef Id="ReviewLauncher" />
+      <ComponentRef Id="GuideImages" />
       <ComponentRef Id="RuleDocs" />
       <ComponentRef Id="SpringLibraries" />
       <Feature Id="PrivateJava" Title="Private Java 25" Level="1" Display="hidden">
