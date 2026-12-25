@@ -66,7 +66,7 @@ if ($Mode -eq 'Publish') {
     $main = gh api "repos/$repo/commits/main" --jq .sha
     if ($LASTEXITCODE -or $main -ne $sha) { throw 'HEAD must match GitHub main.' }
     $paths = $files.FullName
-    $flags = if ($preview) { @('--prerelease') } else { @('--prerelease=false') }
+    [string[]]$flags = if ($preview) { '--prerelease' } else { '--prerelease=false' }
     gh release create $tag --repo $repo --draft @flags --target $sha --title "BSL Live Review $version" --notes-file (Join-Path $root 'docs\RELEASE-NOTES.md') @paths
     if ($LASTEXITCODE) { throw 'Draft creation failed.' }
     Assert-Release $true
