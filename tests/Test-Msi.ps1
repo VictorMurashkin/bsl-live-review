@@ -18,6 +18,15 @@ $expectedHash = $Matches[1]
 if ((Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash -ne $expectedHash) {
     throw 'MSI SHA-256 does not match its checksum file.'
 }
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$database = $installer.OpenDatabase($msi.FullName, 0)
+$view = $database.OpenView("SELECT Value FROM Property WHERE Property = 'ProductVersion'")
+$view.Execute()
+$productVersion = $view.Fetch().StringData(1)
+$view.Close()
+
+$version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+if ($productVersion -cne $version) { throw "MSI version $productVersion differs from VERSION ($version)." }
 $bin = (Resolve-Path -LiteralPath $PlatformBin).Path
 if (!(Test-Path -LiteralPath (Join-Path $bin 'shcntx_ru.hbk') -PathType Leaf)) {
     throw 'Select the installed Configurator bin directory with platform help.'
@@ -40,6 +49,7 @@ if ($launchers.Count -ne 1 -or $launchers[0].Directory.Name -cne 'BSL Live Revie
     throw "Expected BslLiveReview.exe as the only application launcher in the extracted MSI. Log: $log"
 }
 if ($files.Extension -match '^\.(bat|cmd|ps1|py)$') { throw "Unexpected script in the extracted MSI. Log: $log" }
+if ($launchers[0].VersionInfo.ProductVersion -cne $version) { throw 'EXE version differs from VERSION.' }
 $package = $launchers[0].Directory.FullName
 foreach ($file in 'LIBRARIES.csv', 'SOURCES.csv', 'INSTALL.md', 'PORTABLE.md', 'USER-GUIDE.md',
         'images\remarks.png', 'images\module-history.png', 'images\module-comparison.png', 'images\query-view.png',
