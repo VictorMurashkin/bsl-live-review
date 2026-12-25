@@ -42,8 +42,21 @@ sealed class LivePreview : Form
     readonly IntPtr designer;
     readonly AutomationElement root;
     readonly BslLanguageClient client;
-    static readonly object logLock = new object();
-    static readonly string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bsl-live-review.log");
+    ModuleAnalysis analysis;
+    internal ModuleAnalysis Analysis { get { return analysis ?? (analysis = new ModuleAnalysis(snapshot)); } }
+    void ResetAnalysis()
+    {
+        if (analysis != null) analysis.Cancel();
+        analysis = null;
+    }
+
+    long lastActivity;
+    bool lastActive;
+    internal static int PollDelay(bool input, bool active, long idle)
+    {
+        return input ? 180 : !active && idle >= 30000 ? 5000 : 2000;
+    }
+
     static readonly Condition VisibleModuleToolbar = new AndCondition(
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ToolBar),
         new PropertyCondition(AutomationElement.IsOffscreenProperty, false),
@@ -79,7 +92,31 @@ sealed class LivePreview : Form
     Task pendingAnalysis;
     bool awaitingOutline;
     Task pendingOutline;
-    bool awaitingCommand;
+    bool awaitingCommand, loadingMetrics;
+    System.Threading.CancellationTokenSource metricsStop;
+    Task<MethodMetric[]> metricsTask;
+
+    internal Task<MethodMetric[]> LoadMetrics(ModuleOutline current, Diagnostic[] diagnostics, Action<MethodMetric[]> progress)
+    {
+        if (loadingMetrics) return metricsTask;
+        if (IsDisposed || report == null || current != CurrentOutline || awaitingReport || awaitingCommand || applyingChange)
+            throw ChangedModule();
+        var stop = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(
+            Analysis.Token, System.Threading.CancellationToken.None);
+        metricsStop = stop;
+        return metricsTask = QueryModule(current.Revision, client =>
+            client.GetMethodMetrics(current.Revision, current.Symbols, diagnostics, stop.Token, progress), true);
+    }
+
+    async Task InterruptMetrics()
+    {
+        if (!loadingMetrics || metricsTask == null || metricsStop == null) return;
+        var pending = metricsTask;
+        metricsStop.Cancel();
+        try { await pending; }
+        catch (OperationCanceledException) { }
+        catch (InvalidOperationException) { }
+    }
     bool applyingChange;
     AnalysisInput lastReadInput;
     long nextSourceRead;
@@ -149,6 +186,7 @@ sealed class LivePreview : Form
     {
         public Diagnostic Diagnostic;
         public int Start;
+        public Point[] Wave;
         public Rectangle Label;
         public Rectangle Bounds;
     }
@@ -172,6 +210,7 @@ sealed class LivePreview : Form
             Environment.ExitCode = 1;
             MessageBox.Show(error.Message, "BSL Live Review", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+        finally { ReviewLog.Finish(); }
     }
 
     public string StartupStatus
@@ -225,6 +264,7 @@ sealed class LivePreview : Form
         };
         FormClosed += (sender, e) =>
         {
+            ResetAnalysis();
             timer.Dispose();
             if (navigation != null) navigation.Dispose();
             client.Dispose();
@@ -256,21 +296,11 @@ sealed class LivePreview : Form
             SetWindowPos(Handle, previous, 0, 0, 0, 0, KeepPlacement);
     }
 
-    internal static void Log(string value)
-    {
-        try
-        {
-            lock (logLock)
-                File.AppendAllText(logPath, DateTimeOffset.Now.ToString("O") + " " + value + Environment.NewLine);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-    }
+    internal static void Log(string value) { ReviewLog.Write(value); }
 
-    void Receive(Report result)
+    void Receive(Report result, long elapsed)
     {
-        Log(string.Format("report r{0} server={1} rules={2}", result.revision, result.serverPid,
-            string.Join(",", result.diagnostics.Select(item => item.code))));
+        Log(ReviewLog.Summary(result.revision, result.serverPid, elapsed, result.diagnostics, ReviewLog.Detailed));
         if (result.revision == revision)
         {
             newRemarks = remarkBaseline == null ? null : remarkBaseline.FindNew(snapshot, result.diagnostics);
@@ -454,7 +484,8 @@ sealed class LivePreview : Form
             var originalRevision = revision;
             var input = navigation.LastInput;
             var originalText = snapshot;
-            bool readSource = originalText == null || input != lastReadInput || clock.ElapsedMilliseconds >= nextSourceRead;
+            bool readSource = originalText == null || input != lastReadInput || designerActive != lastActive ||
+                clock.ElapsedMilliseconds >= nextSourceRead;
             var poll = await Task.Run(() =>
             {
                 bool focused = false;
@@ -503,6 +534,7 @@ sealed class LivePreview : Form
                 History.Clear();
                 editor = poll.target;
                 provider = null;
+                ResetAnalysis();
                 snapshot = null;
                 report = null;
                 analysisSchedule.Reset(navigation.LastInput);
@@ -510,14 +542,17 @@ sealed class LivePreview : Form
                 Log(editor == null ? "editor hidden r" + revision : "editor active r" + revision);
             }
             provider = poll.pattern;
-            navigation.EditorShortcutsAvailable = designerActive && poll.focused && provider != null && !awaitingCommand && !applyingChange;
+            navigation.EditorShortcutsAvailable = designerActive && poll.focused && provider != null && (!awaitingCommand || loadingMetrics) && !applyingChange;
             if (provider == null) { ClearFrame(); return; }
 
             var current = poll.source;
             if (poll.changed || readSource)
             {
                 // An input hook can run before the editor finishes processing the key.
-                nextSourceRead = clock.ElapsedMilliseconds + (input != lastReadInput ? 180 : 2000);
+                long now = clock.ElapsedMilliseconds;
+                if (poll.changed || input != lastReadInput || designerActive || originalText != current) lastActivity = now;
+                lastActive = designerActive;
+                nextSourceRead = now + PollDelay(input != lastReadInput, designerActive, now - lastActivity);
                 lastReadInput = input;
             }
             ObserveText(current, input);
@@ -529,14 +564,14 @@ sealed class LivePreview : Form
                 BeginAnalysis();
             }
             if (report == null) { ClearFrame(); return; }
-            if (awaitingCommand) return;
+            if (awaitingCommand && !loadingMetrics) return;
             long epoch;
             if (paintGate.TryCapture(out epoch))
             {
                 if (awaitingOutline && pendingEpoch == epoch) return;
                 try
                 {
-                    if (frame != null) TrackOccurrences(poll.document, epoch, designerActive && poll.focused);
+                    if (frame != null && !loadingMetrics) TrackOccurrences(poll.document, epoch, designerActive && poll.focused);
                     DrawFrame(epoch, designerActive);
                 }
                 catch (FrameSupersededException) { }
@@ -547,6 +582,7 @@ sealed class LivePreview : Form
             if (IsDisposed) return;
             navigation.EditorShortcutsAvailable = false;
             History.Clear();
+            ResetAnalysis();
             editor = null;
             provider = null;
             report = null;
@@ -619,6 +655,7 @@ sealed class LivePreview : Form
     {
         if (!analysisSchedule.Observe(snapshot, text, input, clock.ElapsedMilliseconds)) return;
         History.Observe(text, clock.ElapsedMilliseconds);
+        ResetAnalysis();
         snapshot = text;
         revision++;
         report = null;
@@ -639,25 +676,28 @@ sealed class LivePreview : Form
                 Log("benchmark snapshot r" + revision + " chars=" + snapshot.Length + " sha256=" + hash);
             }
         }
-        pendingAnalysis = Analyze(revision, snapshot);
+        pendingAnalysis = Analyze(revision, snapshot, Analysis);
     }
 
-    async Task Analyze(int requestedRevision, string source)
+    async Task Analyze(int requestedRevision, string source, ModuleAnalysis cache)
     {
+        var elapsed = Stopwatch.StartNew();
         try
         {
             var result = await Task.Run(() =>
             {
                 var analyzed = client.Analyze(requestedRevision, source);
+                cache.Token.ThrowIfCancellationRequested();
+                analyzed.TableHints = QueryTable.Hints(source, cache);
                 if (DisabledQueryRules.Count < DiagnosticRuleCatalog.LocalQueries.Count)
                 {
-                    var local = QueryParameters.Check(source);
+                    var local = QueryParameters.Check(source, cache);
                     if (local.Count != 0) analyzed.diagnostics = analyzed.diagnostics
                         .Concat(local.Where(item => !DisabledQueryRules.Contains(item.code))).ToArray();
                 }
                 return analyzed;
             });
-            if (!IsDisposed) Receive(result);
+            if (!IsDisposed) Receive(result, elapsed.ElapsedMilliseconds);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { AnalyzerFailed(error); }
@@ -815,12 +855,14 @@ sealed class LivePreview : Form
             occurrenceRanges = result;
     }
 
-    internal async Task<T> QueryModule<T>(int expectedRevision, Func<BslLanguageClient, T> query)
+    internal async Task<T> QueryModule<T>(int expectedRevision, Func<BslLanguageClient, T> query, bool metrics = false)
     {
         if (IsDisposed || report == null || revision != expectedRevision) throw ChangedModule();
+        if (!metrics && loadingMetrics) await InterruptMetrics();
         if (awaitingReport || awaitingCommand || applyingChange)
             throw new InvalidOperationException("BSL Language Server занят. Повторите команду после завершения запроса.");
         awaitingCommand = true;
+        loadingMetrics = metrics;
         try
         {
             if (awaitingOutline) await pendingOutline;
@@ -830,7 +872,12 @@ sealed class LivePreview : Form
             if (IsDisposed || report == null || revision != expectedRevision) throw ChangedModule();
             return result;
         }
-        finally { awaitingCommand = false; }
+        finally
+        {
+            if (metrics && metricsStop != null) { metricsStop.Dispose(); metricsStop = null; metricsTask = null; }
+            awaitingCommand = false;
+            loadingMetrics = false;
+        }
     }
 
     static InvalidOperationException ChangedModule()
@@ -893,6 +940,7 @@ sealed class LivePreview : Form
             {
                 try
                 {
+                    if (loadingMetrics) await InterruptMetrics();
                     if (alt)
                     {
                         if (format) LogFormatTiming("released=" + requestedAt.ToString("O"));
@@ -1208,7 +1256,7 @@ sealed class LivePreview : Form
         readonly ViewportPaintGate paintGate;
         readonly int DeviceDpi;
         readonly string snapshot;
-        readonly Diagnostic[] DisplayedRemarks;
+        readonly Diagnostic[] DisplayedRemarks, tableHints;
         readonly NewRemarks newRemarks;
         readonly bool InlineRemarks, OnlyNewRemarks;
         readonly Span[] occurrenceRanges;
@@ -1234,6 +1282,7 @@ sealed class LivePreview : Form
             DeviceDpi = view.DeviceDpi;
             snapshot = view.snapshot;
             DisplayedRemarks = view.DisplayedRemarks;
+            tableHints = view.report.TableHints;
             newRemarks = view.newRemarks;
             InlineRemarks = view.InlineRemarks;
             OnlyNewRemarks = view.OnlyNewRemarks;
@@ -1256,7 +1305,7 @@ sealed class LivePreview : Form
             return Epoch == epoch && active == designerActive && revision == view.revision &&
                 ReferenceEquals(editor, view.editor) && provider == view.provider && DeviceDpi == view.DeviceDpi &&
                 input == navigation.LastInput && ReferenceEquals(snapshot, view.snapshot) &&
-                DisplayedRemarks == view.DisplayedRemarks && newRemarks == view.newRemarks &&
+                DisplayedRemarks == view.DisplayedRemarks && tableHints == view.report.TableHints && newRemarks == view.newRemarks &&
                 InlineRemarks == view.InlineRemarks && OnlyNewRemarks == view.OnlyNewRemarks &&
                 occurrenceRanges == view.CurrentOccurrences;
         }
@@ -1269,7 +1318,7 @@ sealed class LivePreview : Form
         {
             read.Check();
             if (!navigation.IsOverDesigner(x, y)) return false;
-            if (DisplayedRemarks.Length < 4 || !surface.Contains(x, y) || !navigation.IsDesignerSurface(x, y))
+            if (DisplayedRemarks.Length + tableHints.Length < 4 || !surface.Contains(x, y) || !navigation.IsDesignerSurface(x, y))
                 return IsEditorAt(navigation, editor, x, y, read);
             if (!directSurface.HasValue)
             {
@@ -1369,7 +1418,7 @@ sealed class LivePreview : Form
             candidates = 0;
             next = new List<Marker>();
             var displayedTypos = new HashSet<Tuple<int, int, string>>();
-            foreach (var diagnostic in DisplayedRemarks)
+            foreach (var diagnostic in DisplayedRemarks.Concat(tableHints))
             {
                 if (diagnostic.range == null) continue;
                 int start = ModuleText.Offset(lineOffsets, snapshot, diagnostic.range.start);
@@ -1379,7 +1428,7 @@ sealed class LivePreview : Form
                 if (useViewport && (start >= viewportEnd || end <= viewportStart)) continue;
                 foreach (var span in TypoDisplaySpan.Resolve(snapshot, start, end, diagnostic.code, diagnostic.message))
                 {
-                    if (OnlyNewRemarks && !newRemarks.IncludesSpan(diagnostic, span)) continue;
+                    if (!diagnostic.HoverOnly && OnlyNewRemarks && !newRemarks.IncludesSpan(diagnostic, span)) continue;
                     if (useViewport)
                     {
                         if (span.Start >= viewportEnd || span.End <= viewportStart) continue;
@@ -1394,7 +1443,7 @@ sealed class LivePreview : Form
                 }
             }
 
-            if (InlineRemarks)
+            if (InlineRemarks && DisplayedRemarks.Length > 0)
             {
                 var rows = new Dictionary<int, Rectangle>();
                 if (directSurface == true && next.Count > 1)
@@ -1409,7 +1458,7 @@ sealed class LivePreview : Form
                 int unit = Math.Max(12, DeviceDpi / 7);
                 foreach (var row in next.GroupBy(m => m.Bounds.Top))
                 {
-                    var mark = row.Where(m => !string.IsNullOrWhiteSpace(m.Diagnostic.message))
+                    var mark = row.Where(m => !m.Diagnostic.HoverOnly && !string.IsNullOrWhiteSpace(m.Diagnostic.message))
                         .OrderBy(m => InlinePriority(m.Diagnostic.severity)).ThenBy(m => m.Bounds.Left).FirstOrDefault();
                     if (mark == null) continue;
                     int end = snapshot.IndexOf('\n', mark.Start);
@@ -1627,13 +1676,21 @@ sealed class LivePreview : Form
             .GroupBy(item => item.Diagnostic).Select(group => group.First()).ToArray();
     }
 
+    Point lastHoverPoint;
+    bool lastHoverActive;
+    List<Marker> lastHoverMarkers;
     void UpdateHover(bool active)
     {
+        var cursor = Cursor.Position;
+        if (active == lastHoverActive && cursor == lastHoverPoint && ReferenceEquals(lastHoverMarkers, markers)) return;
+        lastHoverMarkers = markers;
+        lastHoverPoint = cursor;
+        lastHoverActive = active;
         var next = HoverAt(markers, active);
         if (hovered.SequenceEqual(next)) return;
         hovered = next;
         Invalidate();
-        Log("hover r" + revision + " hover=" + hovered.Length + " viewport=" + pendingEpoch);
+        if (ReviewLog.Detailed) Log("hover r" + revision + " hover=" + hovered.Length + " viewport=" + pendingEpoch);
     }
 
     async void DrawFrame(long epoch, bool designerActive)
@@ -1668,7 +1725,7 @@ sealed class LivePreview : Form
         }
         finally { calculating = false; }
         if (IsDisposed || Disposing || layout != job || !paintGate.IsCurrent(epoch) ||
-            !job.Matches(this, epoch, GetForegroundWindow() == designer) || applyingChange || awaitingCommand)
+            !job.Matches(this, epoch, GetForegroundWindow() == designer) || applyingChange || (awaitingCommand && !loadingMetrics))
         {
             if (layout == job) nextLayout = 0;
             return;
@@ -1701,7 +1758,7 @@ sealed class LivePreview : Form
         if (!Visible) Show();
         PlaceAboveDesigner();
         Invalidate();
-        Log("frame r" + revision + " marks=" + markers.Count + " hover=" + hovered.Length
+        if (ReviewLog.Detailed) Log("frame r" + revision + " marks=" + markers.Count + " hover=" + hovered.Length
             + " labels=" + next.Count(m => !m.Label.IsEmpty) + " candidates=" + candidates + " layoutMs=" + duration
             + " viewport=" + epoch + " occurrences=" + occurrenceBoxes.Length + " changes=" + lineMarks.Count);
     }
@@ -1724,7 +1781,7 @@ sealed class LivePreview : Form
         // WinForms transfers the double buffer after OnPaint returns.
         if (message.Msg != paint || renderedEpoch < 0 || renderedEpoch != pendingEpoch
             || !paintGate.TryReveal(renderedEpoch)) return;
-        if (paintedRevision == revision || markers.Count == 0) return;
+        if (paintedRevision == revision || !markers.Any(m => !m.Diagnostic.HoverOnly)) return;
 
         paintedRevision = revision;
         Log("first paint r" + revision + " marks=" + markers.Count + " labels=" + paintedLabels);
@@ -1765,6 +1822,7 @@ sealed class LivePreview : Form
         paintedLabels = 0;
         foreach (var mark in markers)
         {
+            if (mark.Diagnostic.HoverOnly) continue;
             var rect = mark.Bounds;
             rect.Offset(-Left, -Top);
             string severity = Convert.ToString(mark.Diagnostic.severity);
@@ -1778,9 +1836,14 @@ sealed class LivePreview : Form
             }
             using (var pen = new Pen(color, 1.5f))
             {
-                var points = Enumerable.Range(0, rect.Width).Select(x =>
-                    new Point(rect.Left + x, rect.Bottom - 3 + Math.Min(x % 6, 6 - x % 6))).ToArray();
-                e.Graphics.DrawLines(pen, points);
+                if (mark.Wave == null)
+                {
+                    var points = new Point[rect.Width];
+                    for (int x = 0; x < points.Length; x++)
+                        points[x] = new Point(rect.Left + x, rect.Bottom - 3 + Math.Min(x % 6, 6 - x % 6));
+                    mark.Wave = points;
+                }
+                if (mark.Wave.Length > 1) e.Graphics.DrawLines(pen, mark.Wave);
             }
         }
         if (hovered.Length > 0) DrawTooltip(e.Graphics);

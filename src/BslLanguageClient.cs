@@ -15,13 +15,57 @@ sealed class Position { public int line { get; set; } public int character { get
 sealed class Span { public Position start { get; set; } public Position end { get; set; } }
 sealed class ModuleSymbol
 {
+    public int kind { get; set; }
+    public Span range { get; set; }
     public string name { get; set; }
     public string detail { get; set; }
     public Span selectionRange { get; set; }
     public ModuleSymbol[] children { get; set; }
 }
+sealed class MethodMetric
+{
+    internal ModuleSymbol Symbol;
+    internal int Lines, Remarks;
+    internal int? Cognitive, Cyclomatic;
+
+    static IEnumerable<ModuleSymbol> Methods(IEnumerable<ModuleSymbol> items)
+    {
+        foreach (var item in items)
+        {
+            if (item == null) continue;
+            if ((item.kind == 6 || item.kind == 12) && item.range != null && item.range.start != null &&
+                item.range.end != null && item.selectionRange != null && item.selectionRange.start != null) yield return item;
+            if (item.children != null)
+                foreach (var nested in Methods(item.children)) yield return nested;
+        }
+    }
+
+    internal static MethodMetric[] Collect(ModuleSymbol[] symbols, Diagnostic[] diagnostics)
+    {
+        var counts = diagnostics.Where(d => d.range != null && d.range.start != null)
+            .ToLookup(d => d.range.start.line);
+        return Methods(symbols).Select(s => {
+            int first = s.range.start.line, last = s.range.end.line;
+            if (last > first && s.range.end.character == 0) last--;
+            return new MethodMetric { Symbol = s, Lines = last - first + 1,
+                Remarks = Enumerable.Range(first, last - first + 1).Sum(line => counts[line].Count()) };
+        }).ToArray();
+    }
+
+    internal MethodMetric Copy() { return (MethodMetric)MemberwiseClone(); }
+
+    internal void Set(string id, string title)
+    {
+        int number;
+        if (!int.TryParse(Regex.Match(title ?? "", @"\d+\s*$").Value, out number)) return;
+        if (id == "cognitiveComplexity") Cognitive = number;
+        if (id == "cyclomaticComplexity") Cyclomatic = number;
+    }
+}
+
 sealed class Diagnostic
 {
+    internal bool HoverOnly { get; set; }
     public string code { get; set; }
     public string message { get; set; }
     public string explanation { get; set; }
@@ -61,6 +105,7 @@ sealed class ModuleSignatureHelp
 }
 sealed class Report
 {
+    internal Diagnostic[] TableHints = new Diagnostic[0];
     public int revision { get; set; }
     public int serverPid { get; set; }
     public Diagnostic[] diagnostics { get; set; }
@@ -186,6 +231,74 @@ sealed class BslLanguageClient : IDisposable
     public ModuleSymbol[] GetModuleSymbols(int revision)
     {
         return ConvertArray<ModuleSymbol>(RequestModule(revision, "documentSymbol", uri => new { textDocument = new { uri } }));
+    }
+
+    internal MethodMetric[] GetMethodMetrics(int revision, ModuleSymbol[] symbols, Diagnostic[] diagnostics,
+        CancellationToken cancel = default(CancellationToken), Action<MethodMetric[]> progress = null)
+    {
+        var rows = MethodMetric.Collect(symbols, diagnostics);
+        if (rows.Length == 0) return rows;
+        cancel.ThrowIfCancellationRequested();
+        if (progress != null) progress(rows.Select(row => row.Copy()).ToArray());
+        var byLine = rows.ToLookup(r => r.Symbol.selectionRange.start.line);
+        try
+        {
+            var lenses = ConvertArray<Dictionary<string, object>>(RequestModule(revision, "codeLens",
+                uri => new { textDocument = new { uri } }));
+            var elapsed = Stopwatch.StartNew();
+            long nextUpdate = 350;
+            var pending = new Dictionary<string, Tuple<MethodMetric, string>>();
+            foreach (var lens in lenses)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var data = Value(lens, "data") as Dictionary<string, object>;
+                string id = Value(data, "id") as string;
+                if (id != "cognitiveComplexity" && id != "cyclomaticComplexity") continue;
+                var range = json.ConvertToType<Span>(Value(lens, "range"));
+                if (range == null || range.start == null) continue;
+                var row = byLine[range.start.line].FirstOrDefault(r =>
+                    r.Symbol.selectionRange.start.character == range.start.character &&
+                    string.Equals(r.Symbol.name, Value(data, "methodName") as string, StringComparison.OrdinalIgnoreCase));
+                if (row == null) continue;
+                var command = Value(lens, "command") as Dictionary<string, object>;
+                if (command == null)
+                {
+                    if (elapsed.ElapsedMilliseconds > 3000) break;
+                    int request = ++nextRequestId;
+                    pending.Add(request.ToString(CultureInfo.InvariantCulture), Tuple.Create(row, id));
+                    Write(new { jsonrpc = "2.0", id = request, method = "codeLens/resolve", @params = lens });
+                    if (pending.Count < 16) continue;
+                    ResolveMetrics(pending, cancel);
+                    if (progress != null && elapsed.ElapsedMilliseconds >= nextUpdate)
+                    {
+                        progress(rows.Select(item => item.Copy()).ToArray());
+                        nextUpdate = elapsed.ElapsedMilliseconds + 500;
+                    }
+                }
+                else row.Set(id, Value(command, "title") as string);
+            }
+            ResolveMetrics(pending, cancel);
+        }
+        catch (TimeoutException) { log("Method metrics timed out"); }
+        catch (IOException) { log("Method metrics unavailable"); }
+        return rows;
+    }
+
+    // Only the current request owns the reader. Never assume server reply order.
+    void ResolveMetrics(Dictionary<string, Tuple<MethodMetric, string>> pending, CancellationToken cancel)
+    {
+        if (pending.Count == 0) return;
+        ReadUntil(message => {
+            cancel.ThrowIfCancellationRequested();
+            var key = Field(message, "id");
+            Tuple<MethodMetric, string> target;
+            if (key == null || !pending.TryGetValue(key, out target)) return false;
+            var result = Value(message, "result") as Dictionary<string, object>;
+            var command = Value(result, "command") as Dictionary<string, object>;
+            target.Item1.Set(target.Item2, Value(command, "title") as string);
+            pending.Remove(key);
+            return pending.Count == 0;
+        }, 3, "codeLens/resolve");
     }
 
     public ModuleSymbolInfo GetSymbolInfo(int revision, Position position)
@@ -330,8 +443,13 @@ sealed class BslLanguageClient : IDisposable
     {
         if (moduleUri == null || moduleRevision != revision)
             throw new InvalidOperationException("The requested module revision is no longer open.");
+        return RequestResult("textDocument/" + method, parameters(moduleUri), revision);
+    }
+
+    object RequestResult(string method, object parameters, int revision)
+    {
         int id = ++nextRequestId;
-        Write(new { jsonrpc = "2.0", id, method = "textDocument/" + method, @params = parameters(moduleUri) });
+        Write(new { jsonrpc = "2.0", id, method, @params = parameters });
         string request = id.ToString(CultureInfo.InvariantCulture);
         var response = ReadUntil(message => Field(message, "id") == request, 3, method + " for revision " + revision);
         object result;
@@ -648,6 +766,21 @@ sealed class BslLanguageClient : IDisposable
         return true;
     }
 
+    static void TrimErrorLogs(string root)
+    {
+        try
+        {
+            var old = new DirectoryInfo(root).EnumerateFiles("live-bsl-*.stderr.log")
+                .Where(file => Regex.IsMatch(file.Name, @"^live-bsl-\d+\.stderr\.log$") &&
+                    (file.Attributes & FileAttributes.ReparsePoint) == 0)
+                .OrderByDescending(file => file.LastWriteTimeUtc).Skip(2).ToList();
+            foreach (var file in old)
+                if (file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-7)) file.Delete();
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     void ReadErrors(Process started)
     {
         StreamWriter file = null;
@@ -655,6 +788,7 @@ sealed class BslLanguageClient : IDisposable
         {
             try
             {
+                TrimErrorLogs(runtime);
                 file = File.CreateText(Path.Combine(runtime, "live-bsl-" + started.Id + ".stderr.log"));
                 file.AutoFlush = true;
             }
@@ -664,7 +798,11 @@ sealed class BslLanguageClient : IDisposable
             while ((line = started.StandardError.ReadLine()) != null)
             {
                 if (file == null) continue;
-                try { file.WriteLine(line); }
+                try
+                {
+                    if (file.BaseStream.Position >= 5 * 1024 * 1024) { CloseErrorLog(file); file = null; }
+                    else file.WriteLine(line);
+                }
                 catch (IOException) { CloseErrorLog(file); file = null; }
                 catch (UnauthorizedAccessException) { CloseErrorLog(file); file = null; }
             }

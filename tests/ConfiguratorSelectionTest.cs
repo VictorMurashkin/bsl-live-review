@@ -155,6 +155,11 @@ static class ConfiguratorSelectionTest
         using (var about = PreviewTray.CreateAbout(SystemIcons.Application, url => opened = url))
         {
             var link = about.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<LinkLabel>().Single();
+            Expect(about.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>()
+                .Any(b => b.Text == "Скопировать информацию для обращения"), "Support report button");
+            string supportInfo = PreviewTray.SupportInfo("8.5.4.2072", "25.0.5", 144);
+            Expect(supportInfo.Contains("8.5.4.2072") && supportInfo.Contains("150%") && supportInfo.Contains("25.0.5")
+                && !supportInfo.Contains(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), "Safe support supportInfo");
             Expect(opened == null && link.TabStop, "About waits for a user action");
             ((IButtonControl)link).PerformClick();
             Expect(opened == "https://github.com/VictorMurashkin/bsl-live-review" && link.Text == opened,
@@ -177,6 +182,10 @@ static class ConfiguratorSelectionTest
         }
         VerifyQueryParameters();
         VerifyQueryBrowser();
+        VerifyTempTables();
+        VerifyDuplicates();
+        VerifyMetrics();
+        VerifyOptimization();
         VerifyParameterDiagnostics();
         var first = new ConfiguratorWindow(11, new IntPtr(101), @"C:\1cv8\8.3.27\bin", "8.3.27");
         var second = new ConfiguratorWindow(22, new IntPtr(102), @"C:\1cv8\8.5.1\bin", "8.5.1");
@@ -560,6 +569,95 @@ static class ConfiguratorSelectionTest
         Expect(applied != null && QueryParameters.Check(source.Insert(applied.Start, applied.After)).Count == 2,
             "the quick fix adds only the missing parameter");
         Expect(QueryParameters.Check(head + set + head + set).Count() == 2, "independent query lifetimes");
+    }
+
+    static void VerifyOptimization()
+    {
+        const string code = "Q = New Query(\"SELECT &N AS N INTO Tmp; SELECT * FROM Tmp\");\n// TODO check\n";
+        var cache = new ModuleAnalysis(code);
+        Expect(cache.Queries.Length == 1 && QueryTable.Hints(code, cache).Length == 2 &&
+            object.ReferenceEquals(cache.Queries, cache.Queries), "one query snapshot");
+        Expect(QueryParameters.Check(code, cache).Count == QueryParameters.Check(code).Count &&
+            CommentTask.Find(code, null, cache).Length == 1, "comments and query checks retain semantics");
+        cache.Cancel();
+        bool stopped = false;
+        try { DuplicateSearch.Find(code, 2, cache); } catch (OperationCanceledException) { stopped = true; }
+        Expect(stopped, "cancel old snapshot");
+        string path = System.IO.Path.GetTempFileName();
+        try
+        {
+            foreach (var value in new[] { "aa", "bb", "cc", "dd" }) ReviewLog.Append(path, value, 2);
+            Expect(System.IO.File.ReadAllText(path) == "dd" && System.IO.File.ReadAllText(path + ".1") == "cc" &&
+                System.IO.File.ReadAllText(path + ".2") == "bb", "bounded log archives");
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", ".1", ".2" }) System.IO.File.Delete(path + suffix);
+        }
+        Expect(LivePreview.PollDelay(true, true, 60000) == 180 &&
+            LivePreview.PollDelay(false, true, 60000) == 2000 &&
+            LivePreview.PollDelay(false, false, 60000) == 5000, "idle fallback only in background");
+        Expect(ReviewLog.Summary(1, 2, 42, new[] { new Diagnostic { code = "NoisyRule" } }, false)
+            .IndexOf("NoisyRule", StringComparison.Ordinal) < 0, "compact report by default");
+    }
+
+    static void VerifyMetrics()
+    {
+        var method = new ModuleSymbol { name = "Тест", kind = 6,
+            selectionRange = new Span { start = new Position { line = 3, character = 10 } },
+            range = new Span { start = new Position { line = 3 }, end = new Position { line = 7, character = 14 } } };
+        var entries = new[] { new ModuleSymbol { kind = 3, children = new[] { method, new ModuleSymbol { kind = 13 } } } };
+        var row = MethodMetric.Collect(entries, new[] {
+            new Diagnostic { range = method.selectionRange },
+            new Diagnostic { range = new Span { start = new Position { line = 8 } } } }).Single();
+        Expect(row.Symbol == method && row.Lines == 5 && row.Remarks == 1, "nested method extent");
+        Expect(row.Cognitive == null && row.Cyclomatic == null, "unknown complexity is not zero");
+        row.Set("cognitiveComplexity", "Когнитивная сложность: 0");
+        row.Set("cyclomaticComplexity", "Cyclomatic complexity: 12");
+        Expect(row.Cognitive == 0 && row.Cyclomatic == 12, "localized complexity response");
+    }
+
+    static void VerifyDuplicates()
+    {
+        string left = "А = 1; // слева\r\n// текст\r\nБ = \"Ab // C\";\r\nВ = Б;";
+        string right = "а=1;\nб=\"Ab // C\"; // справа\nв=б;";
+        string source = left + "\r\nИное();\n" + right;
+        var match = DuplicateSearch.Find(source, 3).Pairs.Single();
+        Expect(match.Count == 3 && match.Left.start.line == 0 && match.Left.end.line == 3 &&
+            match.Right.start.line == 5 && match.Right.end.line == 7, "duplicate original positions");
+        Expect(!DuplicateSearch.Find(source, 4).Pairs.Any(), "minimum executable lines");
+        Expect(!DuplicateSearch.Find(source.Replace("б=\"Ab", "б=\"ab"), 3).Pairs.Any(), "literal case");
+        Expect(!DuplicateSearch.Find(source.Replace("б=\"Ab ", "б=\"Ab  "), 3).Pairs.Any(), "literal whitespace");
+        Expect(!DuplicateSearch.Find("A();\nB();\nA();\nB();\nA();", 3).Pairs.Any(), "no overlapping pair");
+        Expect(!DuplicateSearch.Find("A();\nКонецПроцедуры\nB();\nA();\nКонецПроцедуры\nB();", 2).Pairs.Any(), "method boundary");
+        Expect(DuplicateSearch.Find("A();\nB();\nA();\nB();\nA();\nB();", 2).Pairs.Count >= 2, "three occurrences");
+    }
+
+    static void VerifyTempTables()
+    {
+        string source = "\nQ.Текст = \"ВЫБРАТЬ Т.Код, СУММА(Т.Сумма) КАК Итог\r\n" +
+            "\t|ПОМЕСТИТЬ ВТ ИЗ Документ.Заказ КАК Т ИНДЕКСИРОВАТЬ ПО Код, Итог;\r\n" +
+            "  |ВЫБРАТЬ \"\"ИЗ ВТ;\"\" КАК С, Код ПОМЕСТИТЬ ВТ2 ИЗ вт; // ИЗ ВТ\r\n" +
+            "  |УНИЧТОЖИТЬ ВТ; ВЫБРАТЬ 1 КАК Н ПОМЕСТИТЬ ВТ; ВЫБРАТЬ * ИЗ ВТ\";";
+        var tables = QueryParameters.Browse(source).Single().Tables;
+        var hints = QueryTable.Hints(source);
+        Expect(hints.Length == 6 && hints.All(h => h.HoverOnly) &&
+            hints.Single(h => h.range.start.line == 2).explanation == "Поля: Код, Итог" &&
+            hints.Single(h => h.range.start.line == 3 && h.range.start.character ==
+                source.Split('\n')[3].IndexOf("вт;")).explanation == "Поля: Код, Итог" &&
+            hints.Last().explanation == "Поля: Н", "hover uses the right table lifetime");
+        Expect(QueryTable.Hints("Q.Text = \"SELECT 1 INTO T\" + Extra;").Length == 0, "skip computed query hints");
+        Expect(tables.Count == 3 && tables[0].Fields == "Код, Итог" &&
+            tables[0].Indexes == "Код, Итог" && tables[0].Sources == "Документ.Заказ", "table schema");
+        Expect(tables[0].Created.start.line == 2 && tables[0].Created.start.character == 12 &&
+            tables[0].Uses.Count == 1 && tables[0].Uses[0].start.line == 3 &&
+            tables[0].Uses[0].start.character == source.Split('\n')[3].IndexOf("вт;") &&
+            tables[0].Dropped != null && tables[2].Uses.Count == 1, "table lifetime and literal offsets");
+        var nested = QueryParameters.Browse("Q.Text = \"SELECT 1 AS N INTO Tmp; SELECT * FROM (SELECT * FROM Tmp) AS X; DROP Tmp; SELECT * FROM Tmp;\";").Single();
+        Expect(nested.Tables.Single().Uses.Count == 1, "nested use and expired table");
+        var english = QueryParameters.Browse("Q = New Query(\"SELECT 1 AS N INTO Tmp; SELECT * FROM A JOIN Tmp ON TRUE, Tmp AS B; DROP Tmp\");").Single();
+        Expect(english.Tables.Single().Uses.Count == 2, "English join and comma");
+        Expect(QueryParameters.Browse("Q.Text = \"SELECT 1 INTO T\" + Extra;").Length == 0, "dynamic text");
     }
 
     static void VerifyQueryBrowser()

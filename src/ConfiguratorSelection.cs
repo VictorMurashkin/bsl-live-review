@@ -152,7 +152,14 @@ sealed class PreviewSession : ApplicationContext
             catch (IOException e) { LivePreview.Log(e.Message); }
             catch (UnauthorizedAccessException e) { LivePreview.Log(e.Message); }
         }, ShowFontSettings, ShowShortcuts,
-            configuration == null ? (Action)ShowDiagnosticSettings : null, ExitThread);
+            configuration == null ? (Action)ShowDiagnosticSettings : null, ExitThread, dpi => {
+                var active = current;
+                string runtime = "не определена";
+                try { if (File.Exists(java)) runtime = FileVersionInfo.GetVersionInfo(java).ProductVersion; }
+                catch (IOException) { }
+                catch (Win32Exception) { }
+                return PreviewTray.SupportInfo(active == null ? "нет подключения" : active.Version, runtime, dpi);
+            });
     }
 
     void PostToSession(Action command)
@@ -584,7 +591,7 @@ sealed class PreviewTray : IDisposable
     bool previousDiagnosticsShown;
 
     internal PreviewTray(Icon appIcon, Action<Action> postToSession, Action retry, Action diagnostics,
-        bool inlineRemarks, Action<bool> toggleInline, Action showFonts, Action showShortcuts, Action showDiagnosticSettings, Action exit)
+        bool inlineRemarks, Action<bool> toggleInline, Action showFonts, Action showShortcuts, Action showDiagnosticSettings, Action exit, Func<int, string> support)
     {
         var ready = new TaskCompletionSource<Control>();
         var trayIcon = (Icon)appIcon.Clone();
@@ -610,6 +617,9 @@ sealed class PreviewTray : IDisposable
                         postToSession(() => toggleInline(enabled));
                     };
                     menu.Items.Add(inline);
+                    var detail = new ToolStripMenuItem("Подробный журнал") { CheckOnClick = true, Checked = ReviewLog.Detailed };
+                    detail.CheckedChanged += (sender, args) => ReviewLog.Detailed = detail.Checked;
+                    menu.Items.Add(detail);
                     retryItem.Click += (sender, args) => postToSession(retry);
                     diagnosticsItem.Click += (sender, args) => postToSession(diagnostics);
                     menu.Items.Add("Горячие клавиши…", null, (sender, args) => postToSession(showShortcuts));
@@ -617,7 +627,12 @@ sealed class PreviewTray : IDisposable
                     if (showDiagnosticSettings != null)
                         menu.Items.Add(DiagnosticSettingsDialog.MenuText, null, (sender, args) => postToSession(showDiagnosticSettings));
                     menu.Items.Add(ReviewTheme.Menu(ReviewTheme.SettingsPath));
-                    menu.Items.Add("О программе", null, (sender, args) => ShowAbout());
+                    menu.Items.Add("Руководство пользователя", null, (sender, args) => {
+                        string guide = "https://github.com/VictorMurashkin/bsl-live-review/blob/v" + Application.ProductVersion + "/docs/USER-GUIDE.md";
+                        try { using (Process.Start(new ProcessStartInfo(guide) { UseShellExecute = true })) { } }
+                        catch (Win32Exception) { MessageBox.Show("Откройте USER-GUIDE.md рядом с программой."); }
+                    });
+                    menu.Items.Add("О программе", null, (sender, args) => ShowAbout(support));
                     menu.Items.Add("Выход", null, (sender, args) => postToSession(exit));
 
                     queue.CreateControl();
@@ -635,15 +650,31 @@ sealed class PreviewTray : IDisposable
         dispatcher = ready.Task.GetAwaiter().GetResult();
     }
 
-    void ShowAbout()
+    internal static string SupportInfo(string platform, string javaVersion, int dpi)
+    {
+        var folder = Path.GetDirectoryName(Application.ExecutablePath);
+        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BSL Live Review");
+        return string.Join(Environment.NewLine, new[] {
+            "BSL Live Review " + Application.ProductVersion,
+            "BSL Language Server " + BslLanguageClient.JarName.Replace("bsl-language-server-", "").Replace("-exec.jar", ""),
+            "Java " + javaVersion,
+            "Windows x64, сборка " + Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "?"),
+            "Платформа 1С " + platform,
+            "Масштаб окна " + Math.Round(dpi * 100.0 / 96) + "%",
+            "Папка запуска " + (string.Equals(folder, installed, StringComparison.OrdinalIgnoreCase)
+                ? "стандартная для MSI" : "отдельная (Portable или ручная сборка)")
+        });
+    }
+
+    void ShowAbout(Func<int, string> support)
     {
         using (var dialog = CreateAbout(icon.Icon, url =>
         {
             using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
-        })) dialog.ShowDialog();
+        }, support)) dialog.ShowDialog();
     }
 
-    internal static Form CreateAbout(Icon appIcon, Action<string> openLink)
+    internal static Form CreateAbout(Icon appIcon, Action<string> openLink, Func<int, string> support = null)
     {
         const string repository = "https://github.com/VictorMurashkin/bsl-live-review";
         var dialog = new ReviewForm {
@@ -671,6 +702,18 @@ sealed class PreviewTray : IDisposable
             }
         };
         content.Controls.Add(link);
+        var copy = new Button { Text = "Скопировать информацию для обращения", AutoSize = true };
+        copy.Click += (sender, args) => {
+            try {
+                using (var graphics = dialog.CreateGraphics())
+                    Clipboard.SetText(support == null ? Application.ProductVersion : support((int)graphics.DpiX));
+                copy.Text = "Информация скопирована";
+            }
+            catch (ExternalException) { MessageBox.Show(dialog, "Буфер обмена занят. Повторите копирование."); }
+            catch (UnauthorizedAccessException) { MessageBox.Show(dialog, "Не удалось прочитать сведения о системе."); }
+            catch (System.Security.SecurityException) { MessageBox.Show(dialog, "Нет доступа к сведениям о системе."); }
+        };
+        content.Controls.Add(copy);
         var close = new Button { Text = "Закрыть", DialogResult = DialogResult.OK, AutoSize = true, Anchor = AnchorStyles.Right };
         content.Controls.Add(close);
         dialog.Controls.Add(content);

@@ -10,9 +10,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runtime = Join-Path $root 'runtime'
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
-if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)-alpha\.(\d+)$' -or
-    [int]$Matches[4] -lt 1 -or [int]$Matches[4] -gt 999) { throw 'Invalid alpha version in VERSION.' }
-$msiVersion = '{0}.{1}.{2}' -f $Matches[1], $Matches[2], ([int]$Matches[3] * 1000 + [int]$Matches[4])
+if ($version -cnotmatch '^(\d+)\.(\d+)\.(\d+)(?:-alpha\.([1-9]\d{0,2}))?$') { throw 'Invalid VERSION.' }
+# Reserve the final slot after all alpha builds of the same patch.
+$slot = if ($Matches[4]) { [int]$Matches[4] } else { 1000 }
+$build = [int]$Matches[3] * 1000 + $slot
+if ($build -gt 65535) { throw 'MSI build exceeds 65535.' }
+$msiVersion = '{0}.{1}.{2}' -f $Matches[1], $Matches[2], $build
 $output = if ($OutputDirectory) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory) }
     else { Join-Path $runtime 'packages' }
 $dependencies = if ($DependencyDirectory) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DependencyDirectory) }

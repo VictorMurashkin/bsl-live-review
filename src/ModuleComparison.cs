@@ -30,15 +30,16 @@ sealed class ComparisonPlan
         return Regex.IsMatch(keyword, "Функци|Function", RegexOptions.IgnoreCase) ? "Функция" : "Процедура";
     }
 
-    static List<Scope> Parse(string text)
+    static List<Scope> Parse(string text, ModuleAnalysis cache, bool current)
     {
         var result = new List<Scope>();
         var regions = new Stack<Scope>();
         var lines = ModuleText.LineOffsets(text);
         Scope method = null;
         int directive = -1, last = -1;
-        foreach (Match token in ModuleText.FormattingTokens.Matches(text))
+        foreach (Match token in current ? (IEnumerable<Match>)cache.All : ModuleText.FormattingTokens.Matches(text).Cast<Match>())
         {
+            cache.Token.ThrowIfCancellationRequested();
             if (token.Index < last) continue;
             int line = ModuleText.PositionAt(lines, token.Index).line;
             last = line + 1 < lines.Length ? lines[line + 1] : text.Length;
@@ -80,11 +81,12 @@ sealed class ComparisonPlan
         return method == null && regions.Count == 0 ? result : null;
     }
 
-    internal ComparisonPlan(string original, string current)
+    internal ComparisonPlan(string original, string current, ModuleAnalysis cache = null)
     {
         Whole = new ModuleChange(0, current.Length, current, original);
-        var old = Parse(original);
-        var now = Parse(current);
+        cache = cache ?? new ModuleAnalysis(current);
+        var old = Parse(original, cache, false);
+        var now = Parse(current, cache, true);
         if (old == null || now == null) { Incomplete = true; return; }
         var comparer = StringComparer.OrdinalIgnoreCase;
         var left = old.ToLookup(s => s.Key, comparer);
@@ -97,6 +99,7 @@ sealed class ComparisonPlan
         var map = RemarkBaseline.Align(rows, oldRows);
         foreach (string key in left.Select(g => g.Key).Union(right.Select(g => g.Key), comparer))
         {
+            cache.Token.ThrowIfCancellationRequested();
             if (left[key].Count() > 1 || right[key].Count() > 1) { Incomplete = true; continue; }
             var a = left[key].FirstOrDefault();
             var b = right[key].FirstOrDefault();

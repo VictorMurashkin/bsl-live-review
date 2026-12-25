@@ -175,7 +175,7 @@ sealed class CommentTask
     internal string Kind, Description;
     internal Span Range;
 
-    internal static CommentTask[] Find(string source, CommentTag[] settings = null)
+    internal static CommentTask[] Find(string source, CommentTag[] settings = null, ModuleAnalysis cache = null)
     {
         var tags = (settings ?? CommentTag.Defaults()).Where(t => t.Enabled)
             .ToDictionary(t => t.Name, StringComparer.InvariantCultureIgnoreCase);
@@ -184,10 +184,11 @@ sealed class CommentTask
         var marker = new Regex(@"(?<!\w)(?:" + pattern + @")(?!\w)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var result = new List<CommentTask>();
-        var lines = ModuleText.LineOffsets(source);
-        // Tokenize from the start: // inside a multiline BSL string belongs to the string.
-        foreach (Match token in ModuleText.FormattingTokens.Matches(source))
+        cache = cache ?? new ModuleAnalysis(source);
+        var lines = cache.Lines;
+        foreach (Match token in cache.All)
         {
+            cache.Token.ThrowIfCancellationRequested();
             if (token.Length < 3 || source[token.Index] != '/' || source[token.Index + 1] != '/') continue;
             string comment = token.Value;
             for (var mark = marker.Match(comment, 2); mark.Success;)

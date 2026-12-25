@@ -16,7 +16,7 @@ $references = @(
     "/r:$framework\WPF\WindowsBase.dll"
 )
 
-$previewSources = @('/resource:.\src\BslLiveReview.ico,BslLiveReview.ico', '.\src\AnalysisSchedule.cs', '.\src\LivePreview.cs', '.\src\ViewportNavigation.cs', '.\src\EditorShortcuts.cs', '.\src\ReviewTheme.cs', '.\src\TypoDisplaySpan.cs', '.\src\ConfiguratorSelection.cs', '.\src\DiagnosticsWindow.cs', '.\src\BslPreviewColoring.cs', '.\src\PreviewFonts.cs', '.\src\BslLanguageClient.cs', '.\src\PreviewLaunch.cs', '.\src\JavaRuntime.cs', '.\src\ModuleEdits.cs', '.\src\CommentTags.cs', '.\src\ModuleComparison.cs', '.\src\QueryParameters.cs', '.\src\RemarkBaseline.cs', '.\src\DiagnosticSettings.cs', '.\src\DiagnosticSettingsDialog.cs', '/resource:.\src\DiagnosticRules.json,DiagnosticRules.json')
+$previewSources = @('/resource:.\src\BslLiveReview.ico,BslLiveReview.ico', '.\src\AnalysisSchedule.cs', '.\src\LivePreview.cs', '.\src\ViewportNavigation.cs', '.\src\EditorShortcuts.cs', '.\src\ReviewTheme.cs', '.\src\TypoDisplaySpan.cs', '.\src\ConfiguratorSelection.cs', '.\src\DiagnosticsWindow.cs', '.\src\BslPreviewColoring.cs', '.\src\PreviewFonts.cs', '.\src\BslLanguageClient.cs', '.\src\PreviewLaunch.cs', '.\src\JavaRuntime.cs', '.\src\ModuleEdits.cs', '.\src\CommentTags.cs', '.\src\ModuleComparison.cs', '.\src\QueryParameters.cs', '.\src\QueryTable.cs', '.\src\DuplicateSearch.cs', '.\src\MethodMetrics.cs', '.\src\ReviewLog.cs', '.\src\ModuleAnalysis.cs', '.\src\RemarkBaseline.cs', '.\src\DiagnosticSettings.cs', '.\src\DiagnosticSettingsDialog.cs', '/resource:.\src\DiagnosticRules.json,DiagnosticRules.json')
 Push-Location -LiteralPath $root
 try {
     $intermediate = Join-Path $runtime ('desktop-obj-' + [guid]::NewGuid().ToString('N'))

@@ -6,12 +6,14 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $repo = 'VictorMurashkin/bsl-live-review'
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
-if ($version -cnotmatch '^(\d+\.\d+\.\d+-alpha\.)([1-9]\d{0,2})$') { throw 'Invalid VERSION' }
-$prefix = $Matches[1]
-$number = [int]$Matches[2]
+if ($version -cnotmatch '^(\d+\.\d+\.\d+)(?:-alpha\.([1-9]\d{0,2}))?$') { throw 'Invalid VERSION' }
+$prefix = $Matches[1] + '-alpha.'
+$preview = [bool]$Matches[2]
+$number = if ($preview) { [int]$Matches[2] } else { 1000 }
+$folder = if ($preview) { "release-alpha$number" } else { "release-$version" }
 $tag = "v$version"
 $runtime = Get-Item -LiteralPath (Join-Path $root 'runtime')
-$current = Get-Item -LiteralPath (Join-Path $runtime.FullName "release-alpha$number")
+$current = Get-Item -LiteralPath (Join-Path $runtime.FullName $folder)
 foreach ($dir in $runtime, $current) {
     if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe path: $dir" }
 }
@@ -47,7 +49,7 @@ function Assert-Release([bool] $draft) {
     $json = gh release view $tag --repo $repo --json tagName,isDraft,isPrerelease,assets,publishedAt
     if ($LASTEXITCODE) { throw "Cannot verify $tag" }
     $release = $json | ConvertFrom-Json
-    if ($release.tagName -cne $tag -or $release.isDraft -ne $draft -or !$release.isPrerelease -or
+    if ($release.tagName -cne $tag -or $release.isDraft -ne $draft -or ($release.isPrerelease -ne $preview) -or
         (!$draft -and !$release.publishedAt) -or $release.assets.Count -ne 6) { throw "Unexpected release state: $tag" }
     foreach ($file in $files) {
         $asset = @($release.assets | Where-Object name -CEQ $file.Name)
@@ -64,10 +66,11 @@ if ($Mode -eq 'Publish') {
     $main = gh api "repos/$repo/commits/main" --jq .sha
     if ($LASTEXITCODE -or $main -ne $sha) { throw 'HEAD must match GitHub main.' }
     $paths = $files.FullName
-    gh release create $tag --repo $repo --draft --prerelease --target $sha --title "BSL Live Review $version" --notes-file (Join-Path $root 'docs\RELEASE-NOTES.md') @paths
+    $flags = if ($preview) { @('--prerelease') } else { @('--prerelease=false') }
+    gh release create $tag --repo $repo --draft @flags --target $sha --title "BSL Live Review $version" --notes-file (Join-Path $root 'docs\RELEASE-NOTES.md') @paths
     if ($LASTEXITCODE) { throw 'Draft creation failed.' }
     Assert-Release $true
-    gh release edit $tag --repo $repo --draft=false --prerelease
+    gh release edit $tag --repo $repo --draft=false @flags
     if ($LASTEXITCODE) { throw 'Publication failed.' }
 }
 

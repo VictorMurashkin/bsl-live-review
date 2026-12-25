@@ -195,11 +195,12 @@ sealed class RemarkBaseline
     }
 
     // Use the gutter's alignment. Each choice is relative to the same current snapshot.
-    internal EditPreviewItem[] Reversions(string text)
+    internal EditPreviewItem[] Reversions(string text, System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken))
     {
         if (source == text) return new EditPreviewItem[0];
         var current = SplitLines(text);
         var previous = lines;
+        cancel.ThrowIfCancellationRequested();
         var map = Align(previous, current);
         var starts = ModuleText.LineOffsets(text);
         string newline = text.Contains("\r\n") || (!text.Contains("\n") && source.Contains("\r\n")) ? "\r\n" : "\n";
@@ -207,6 +208,7 @@ sealed class RemarkBaseline
         int old = 0, row = 0;
         for (int anchor = 0; anchor <= current.Length; anchor++)
         {
+            cancel.ThrowIfCancellationRequested();
             int match = anchor == current.Length ? previous.Length : map[anchor];
             if (match < 0) continue;
             // Include the anchor itself: Align also pairs edited lines.

@@ -113,17 +113,18 @@ static class QueryParameters
 
     // Track only explicit constructors and straight-line uses. An unknown use can
     // mutate the query through an alias, so discard that instance instead of guessing.
-    internal static List<Diagnostic> Check(string source)
+    internal static List<Diagnostic> Check(string source, ModuleAnalysis cache = null)
     {
         var result = new List<Diagnostic>();
         if (source.IndexOf("Запрос", StringComparison.OrdinalIgnoreCase) < 0 &&
             source.IndexOf("Query", StringComparison.OrdinalIgnoreCase) < 0) return result;
-        var tokens = ModuleText.FormattingTokens.Matches(source).Cast<Match>()
-            .Where(t => !t.Value.StartsWith("//", StringComparison.Ordinal)).ToArray();
+        cache = cache ?? new ModuleAnalysis(source);
+        var tokens = cache.Code;
         var active = new Dictionary<string, Query>(StringComparer.OrdinalIgnoreCase);
-        var lines = ModuleText.LineOffsets(source);
+        var lines = cache.Lines;
         for (int i = 0; i < tokens.Length; i++)
         {
+            if ((i & 255) == 0) cache.Token.ThrowIfCancellationRequested();
             string variable = tokens[i].Value;
             if (i > 0 && tokens[i - 1].Value == ".") continue;
             if (Boundary(variable))
@@ -191,6 +192,7 @@ static class QueryParameters
     {
         internal string Variable, Text, Indent, Original;
         internal Span Range;
+        internal List<QueryTable> Tables;
         internal string[] Required;
         internal readonly List<string> Supplied = new List<string>();
 
@@ -213,15 +215,16 @@ static class QueryParameters
         }
     }
 
-    internal static Entry[] Browse(string source)
+    internal static Entry[] Browse(string source, ModuleAnalysis cache = null)
     {
         var items = new List<Entry>();
-        var tokens = ModuleText.FormattingTokens.Matches(source).Cast<Match>()
-            .Where(t => !t.Value.StartsWith("//", StringComparison.Ordinal)).ToArray();
-        var lines = ModuleText.LineOffsets(source);
+        cache = cache ?? new ModuleAnalysis(source);
+        var tokens = cache.Code;
+        var lines = cache.Lines;
         var active = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i + 1 < tokens.Length; i++)
         {
+            if ((i & 255) == 0) cache.Token.ThrowIfCancellationRequested();
             string name = tokens[i].Value;
             if (i > 0 && tokens[i - 1].Value == ".") continue;
             if (Boundary(name) || ControlFlow.Contains(name)) { active.Clear(); continue; }
@@ -260,7 +263,7 @@ static class QueryParameters
             try { required = Parameters(raw).Select(p => p.Item1).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); }
             catch (InvalidOperationException) { required = null; }
             var indent = Regex.Match(body, @"\n([ \t]*)\|");
-            var entry = new Entry { Variable = name, Original = raw, Text = text, Required = required,
+            var entry = new Entry { Tables = QueryTable.Analyze(text, raw, literal.Index, lines), Variable = name, Original = raw, Text = text, Required = required,
                 Indent = indent.Success ? indent.Groups[1].Value :
                     Regex.Match(source.Substring(lines[start.line], start.character), @"^[ \t]*").Value,
                 Range = new Span { start = start, end = ModuleText.PositionAt(lines, literal.Index + raw.Length) } };

@@ -15,7 +15,7 @@ sealed class ModuleOutline
     internal ModuleOutline(int revision, ModuleSymbol[] symbols) { Revision = revision; Symbols = symbols; }
 }
 
-sealed class DiagnosticsWindow : ReviewForm
+sealed partial class DiagnosticsWindow : ReviewForm
 {
     internal const string PanelName = "Помощник по модулю";
     const string CodePrompt = "Поставьте каретку на символ или выделите код в редакторе 1С.";
@@ -179,6 +179,7 @@ sealed class DiagnosticsWindow : ReviewForm
         tabs.TabPages.Add(outlineTab);
         var symbolActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, MinimumSize = new Size(0, 38) };
         symbolActions.Controls.Add(goSymbol);
+        SetupMetrics(symbolActions);
         symbols = fullSymbols;
         outlineTab.Controls.Add(fullSymbols);
         outlineTab.Controls.Add(filteredSymbols);
@@ -187,6 +188,7 @@ sealed class DiagnosticsWindow : ReviewForm
         outlineTab.Controls.Add(symbolFilter);
         outlineTab.Controls.Add(new Label { Text = "Фильтр по имени", Dock = DockStyle.Top, AutoSize = true, MinimumSize = new Size(0, 20) });
         tabs.TabPages.Add(toolsTab);
+        SetupDuplicates();
         SetupQueries();
         SetupTasks();
         SetupHistory();
@@ -224,7 +226,7 @@ sealed class DiagnosticsWindow : ReviewForm
             };
             tree.NodeMouseDoubleClick += (sender, args) => NavigateSymbol(args.Node);
         }
-        goSymbol.Click += (sender, args) => NavigateSymbol(symbols.SelectedNode);
+        goSymbol.Click += (sender, args) => { if (showMetrics.Checked) NavigateMetric(); else NavigateSymbol(symbols.SelectedNode); };
         rows.SelectedIndexChanged += (sender, args) =>
         {
             var item = SelectedDiagnostic;
@@ -276,12 +278,13 @@ sealed class DiagnosticsWindow : ReviewForm
         fonts = settings;
         SuspendLayout();
         panelFonts[0] = settings.Apply(FontRole.PanelLabels, panelFonts[0], font => Font = font);
-        panelFonts[1] = settings.Apply(FontRole.ModuleStructure, panelFonts[1], font => fullSymbols.Font = filteredSymbols.Font = font);
+        panelFonts[1] = settings.Apply(FontRole.ModuleStructure, panelFonts[1], font => metricsList.Font = fullSymbols.Font = filteredSymbols.Font = font);
         panelFonts[2] = settings.Apply(FontRole.RemarksTable, panelFonts[2], font => taskRows.Font = rows.Font = font);
-        panelFonts[4] = settings.Apply(FontRole.FormattingCode, panelFonts[4], font => queryText.Font = font);
+        panelFonts[4] = settings.Apply(FontRole.FormattingCode, panelFonts[4], font => duplicateLeft.Font = duplicateRight.Font = queryText.Font = font);
         panelFonts[3] = settings.Apply(FontRole.RemarkDescription, panelFonts[3], font => explanation.Font = font);
         ResumeLayout(true);
         if (queries.SelectedItem != null) RenderQuery();
+        RenderDuplicate();
         if (openPreview != null) openPreview.ApplyCodeFont(settings);
     }
 
@@ -296,6 +299,7 @@ sealed class DiagnosticsWindow : ReviewForm
             feedback.Text = "Выполняем команду…";
             await command(editor);
         }
+        catch (OperationCanceledException) { if (!IsDisposed) feedback.Text = "Команда отменена."; }
         catch (Exception error)
         {
             ReportCommandMessage(feedback, error is InvalidOperationException ? error.Message :
@@ -507,10 +511,12 @@ sealed class DiagnosticsWindow : ReviewForm
         if (entry == null && (baseline == null || expected == null)) throw new InvalidOperationException("Перед правкой откройте «Помощник по модулю» → «Замечания» и нажмите «Запомнить исходное состояние».");
         await editor.WaitForEditor();
         var module = editor.CaptureModule();
+        var cache = editor.Analysis;
         var result = await Task.Run(() =>
         {
+            cache.Token.ThrowIfCancellationRequested();
             var original = entry == null ? baseline : new RemarkBaseline(entry.Text, new Diagnostic[0]);
-            return Tuple.Create(original.Reversions(module.Source), new ComparisonPlan(original.Source, module.Source));
+            return Tuple.Create(original.Reversions(module.Source, cache.Token), new ComparisonPlan(original.Source, module.Source, cache));
         });
         var items = result.Item1;
         if (IsDisposed) return;
@@ -591,6 +597,10 @@ sealed class DiagnosticsWindow : ReviewForm
     readonly Button jumpQuery = new Button { Text = "К запросу", AutoSize = true };
     readonly Button copyQuery = new Button { Text = "Копировать текст", AutoSize = true };
     readonly Button pasteQuery = new Button { Text = "Заменить из буфера…", AutoSize = true };
+    readonly TreeView tableTree = new TreeView { Dock = DockStyle.Fill, Visible = false,
+        HideSelection = false, AccessibleName = "Временные таблицы", ShowNodeToolTips = true };
+    readonly CheckBox showTables = new CheckBox { Text = "Временные таблицы", AutoSize = true,
+        Appearance = Appearance.Button };
     ModuleSelection queryModule;
     Report queryReport;
     int queryGeneration;
@@ -603,9 +613,32 @@ sealed class DiagnosticsWindow : ReviewForm
         queryPalette.SelectionChangeCommitted += (s,e) =>
             ((BslPreviewPalette)queryPalette.SelectedItem).Save(BslPreviewPalette.SettingsPath);
         queryPalette.SelectedIndexChanged += (s,e) => RenderQuery();
-        actions.Controls.AddRange(new Control[] { jumpQuery, copyQuery, pasteQuery,
-            new Label { Text = "Палитра", AutoSize = true, Anchor = AnchorStyles.Left }, queryPalette });
-        queriesTab.Controls.AddRange(new Control[] { queryText, queryNames, actions, queries, queryStatus });
+        var paletteGroup = new Panel { Margin = new Padding(3) };
+        var paletteLabel = new Label { Text = "Палитра", TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Fill };
+        queryPalette.Dock = DockStyle.Right;
+        paletteGroup.Controls.AddRange(new Control[] { paletteLabel, queryPalette });
+        Action fitPalette = () => paletteGroup.Size = new Size(
+            paletteLabel.PreferredWidth + paletteLabel.Margin.Right + queryPalette.Margin.Left + queryPalette.Width,
+            queryPalette.Height);
+        queryPalette.SizeChanged += (s,e) => fitPalette();
+        paletteLabel.FontChanged += (s,e) => fitPalette();
+        fitPalette();
+        actions.Controls.AddRange(new Control[] { jumpQuery, showTables, copyQuery, pasteQuery, paletteGroup });
+        foreach (Control action in actions.Controls) action.Anchor = AnchorStyles.Left;
+        queriesTab.Controls.AddRange(new Control[] { tableTree, queryText, queryNames, actions, queries, queryStatus });
+        showTables.CheckedChanged += (s,e) => {
+            tableTree.Visible = showTables.Checked;
+            queryText.Visible = !showTables.Checked;
+            ShowQuery();
+        };
+        tableTree.NodeMouseDoubleClick += async (s,e) => {
+            if (e.Button == MouseButtons.Left && e.Node.Tag is Span) await QueryAction(false, (Span)e.Node.Tag);
+        };
+        tableTree.KeyDown += async (s,e) => {
+            if (e.KeyCode != Keys.Enter || tableTree.SelectedNode == null || !(tableTree.SelectedNode.Tag is Span)) return;
+            e.SuppressKeyPress = true;
+            await QueryAction(false, (Span)tableTree.SelectedNode.Tag);
+        };
         tabs.TabPages.Add(queriesTab);
         queries.SelectedIndexChanged += (s, e) => ShowQuery();
         copyQuery.Click += (s, e) =>
@@ -628,9 +661,43 @@ sealed class DiagnosticsWindow : ReviewForm
         queryText.Select(0, 0);
     }
 
+    static TreeNode TableLine(string name, Span span)
+    {
+        return new TreeNode(name + " · строка " + (span.start.line + 1)) { Tag = span,
+            ToolTipText = "Двойной щелчок или Enter для перехода в модуль" };
+    }
+
+    void FillTables(QueryParameters.Entry item)
+    {
+        if (item != null) queryStatus.Text = "Строка " + (item.Range.start.line + 1) +
+            " · Только этот пакет. Динамический текст не разбирается.";
+        tableTree.BeginUpdate();
+        try
+        {
+            tableTree.Nodes.Clear();
+            if (item == null) return;
+            if (item.Tables.Count == 0) tableTree.Nodes.Add("В этом тексте нет объявлений временных таблиц.");
+            foreach (var table in item.Tables)
+            {
+                var node = TableLine(table.Name, table.Created);
+                node.Nodes.Add(TableLine("Создание", table.Created));
+                node.Nodes.Add("Поля: " + (table.Fields.Length == 0 ? "не определены" : table.Fields));
+                if (table.Sources.Length != 0) node.Nodes.Add("Источники: " + table.Sources);
+                if (table.Indexes.Length != 0) node.Nodes.Add("Индексы: " + table.Indexes);
+                foreach (var use in table.Uses) node.Nodes.Add(TableLine("Использование", use));
+                if (table.Dropped != null) node.Nodes.Add(TableLine("Удаление", table.Dropped));
+                tableTree.Nodes.Add(node);
+                node.Expand();
+            }
+            tableTree.TopNode = tableTree.Nodes[0];
+        }
+        finally { tableTree.EndUpdate(); }
+    }
+
     void ShowQuery()
     {
         var item = queries.SelectedItem as QueryParameters.Entry;
+        showTables.Text = "Временные таблицы" + (item == null ? "" : " (" + item.Tables.Count + ")");
         jumpQuery.Enabled = copyQuery.Enabled = pasteQuery.Enabled = item != null;
         RenderQuery();
         queryNames.Text = item == null ? "" :
@@ -638,6 +705,7 @@ sealed class DiagnosticsWindow : ReviewForm
                 item.Required.Length == 0 ? "нет" : string.Join(", ", item.Required)) + Environment.NewLine +
             "Установлены явно: " + (item.Supplied.Count == 0 ? "не найдены" : string.Join(", ", item.Supplied));
         if (item != null) queryStatus.Text = "Запрос " + (queries.SelectedIndex + 1) + " из " + queries.Items.Count + " · строка " + (item.Range.start.line + 1);
+        if (showTables.Checked) FillTables(item);
     }
 
     CommentTag[] commentTags = CommentTag.Load(CommentTag.SettingsPath);
@@ -755,6 +823,8 @@ sealed class DiagnosticsWindow : ReviewForm
         if (tabs.SelectedTab == historyTab || latest != null) UpdateHistory(editor);
         UpdateQueries(editor);
         UpdateTasks(editor);
+        UpdateDuplicates(editor);
+        metricsEditor = editor;
     }
 
     async void UpdateTasks(LivePreview editor)
@@ -773,12 +843,14 @@ sealed class DiagnosticsWindow : ReviewForm
         try
         {
             var settings = commentTags;
-            var found = await Task.Run(() => CommentTask.Find(module.Source, settings));
+            var cache = editor.Analysis;
+            var found = await Task.Run(() => CommentTask.Find(module.Source, settings, cache));
             if (IsDisposed || generation != taskGeneration || next != editor.CurrentReport) return;
             taskModule = module;
             tasks = found;
             FillTasks();
         }
+        catch (OperationCanceledException) { }
         catch (Exception error)
         {
             if (!IsDisposed && generation == taskGeneration) taskStatus.Text = "Не удалось прочитать пометки.";
@@ -802,13 +874,15 @@ sealed class DiagnosticsWindow : ReviewForm
         queryStatus.Text = "Ищем запросы…";
         try
         {
-            var found = await Task.Run(() => QueryParameters.Browse(module.Source));
+            var cache = editor.Analysis;
+            var found = await Task.Run(() => cache.Queries);
             if (IsDisposed || generation != queryGeneration || next != editor.CurrentReport) return;
-            if (found.Length == 0) { queryStatus.Text = "Запросов с готовым текстом не найдено."; return; }
+            if (found.Length == 0) { queryStatus.Text = "Готовых запросов нет. Динамический текст не разбирается."; return; }
             queryModule = module;
             queries.Items.AddRange(found);
             queries.SelectedIndex = Math.Max(0, Math.Min(previous, found.Length - 1));
         }
+        catch (OperationCanceledException) { }
         catch (Exception error)
         {
             if (!IsDisposed && generation == queryGeneration) queryStatus.Text = "Не удалось прочитать запросы.";
@@ -816,7 +890,7 @@ sealed class DiagnosticsWindow : ReviewForm
         }
     }
 
-    Task QueryAction(bool replace)
+    Task QueryAction(bool replace, Span location = null)
     {
         var module = queryModule;
         var item = queries.SelectedItem as QueryParameters.Entry;
@@ -826,9 +900,10 @@ sealed class DiagnosticsWindow : ReviewForm
                 throw new InvalidOperationException("Дождитесь обновления списка запросов.");
             if (!replace)
             {
-                if (!await editor.NavigateToSnapshot(module, item.Range, "query"))
+                if (!await editor.NavigateToSnapshot(module, location ?? item.Range, "query"))
                     throw new InvalidOperationException("Не удалось перейти к запросу. Проверьте открытый модуль.");
-                ShowQuery();
+                if (location == null) ShowQuery();
+                else queryStatus.Text = "Переход выполнен · строка " + (location.start.line + 1);
                 return;
             }
             var option = item.Replace(Clipboard.GetText());
@@ -844,6 +919,8 @@ sealed class DiagnosticsWindow : ReviewForm
     {
         if (ReferenceEquals(outline, next)) return;
         outline = next;
+        metricRows = null;
+        metricsGeneration++;
         if (ShowingOutline || (next == null && renderedOutline != null)) RefreshSymbols();
     }
 
@@ -854,6 +931,7 @@ sealed class DiagnosticsWindow : ReviewForm
 
     void UpdateSymbolNavigation()
     {
+        if (showMetrics.Checked) { goSymbol.Enabled = metricsList.SelectedItems.Count == 1; return; }
         goSymbol.Enabled = outline != null && ReferenceEquals(renderedOutline, outline) &&
             !FilterChanged && symbols.SelectedNode != null;
     }
@@ -861,6 +939,13 @@ sealed class DiagnosticsWindow : ReviewForm
     void RefreshSymbols()
     {
         string filter = symbolFilter.Text.Trim();
+        if (showMetrics.Checked)
+        {
+            renderedOutline = outline;
+            renderedFilter = filter;
+            RefreshMetrics();
+            return;
+        }
         var target = filter.Length == 0 ? fullSymbols : filteredSymbols;
         bool hasSymbols = outline != null && outline.Symbols != null;
         if (hasSymbols) LivePreview.LogOutlineTiming("tree started");
@@ -882,8 +967,8 @@ sealed class DiagnosticsWindow : ReviewForm
         {
             symbols.Hide();
             symbols = target;
-            symbols.Show();
         }
+        symbols.Show();
         UpdateSymbolNavigation();
         outlineStatus.Text = outline == null ? "Ожидаем структуру модуля." :
             outline.Symbols == null ? "Структура недоступна для текущего текста." :
