@@ -2,7 +2,7 @@
 
 **Проверка кода по стандартам 1С прямо в Конфигураторе.** Пишите код как обычно. Если вы пропустили параметр запроса, допустили опечатку или написали слишком длинную строку, BSL Live Review подчеркнёт это место. Наведите мышь на подчёркивание, чтобы узнать, в чём дело и как это исправить.
 
-[![Версия](https://img.shields.io/github/v/release/VictorMurashkin/bsl-live-review)](https://github.com/VictorMurashkin/bsl-live-review/releases/latest) ![Скачивания файлов](https://img.shields.io/github/downloads/VictorMurashkin/bsl-live-review/total) ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-blue) ![Проверено](https://img.shields.io/badge/1С-8.3.27%20%7C%208.5.4-orange) [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Версия](https://img.shields.io/github/v/release/VictorMurashkin/bsl-live-review)](https://github.com/VictorMurashkin/bsl-live-review/releases/latest) ![Скачивания файлов](https://img.shields.io/github/downloads/VictorMurashkin/bsl-live-review/total) ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-blue) ![Проверено](https://img.shields.io/badge/1С-8.3.27%20%7C%208.5.1%20%7C%208.5.4-orange) [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **[Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.36/BslLiveReview-0.1.36-windows-x64.msi)** · **[Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.36/BslLiveReview-0.1.36-portable-windows-x64.zip)** · [Руководство пользователя](docs/USER-GUIDE.md)
 
