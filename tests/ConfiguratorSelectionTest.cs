@@ -189,6 +189,31 @@ static class ConfiguratorSelectionTest
         VerifyParameterDiagnostics();
         var first = new ConfiguratorWindow(11, new IntPtr(101), @"C:\1cv8\8.3.27\bin", "8.3.27");
         var second = new ConfiguratorWindow(22, new IntPtr(102), @"C:\1cv8\8.5.1\bin", "8.5.1");
+        long now = 0;
+        var retry = new DesignerConnection(() => now);
+        int calls = 0;
+        Func<object> unavailable = () => {
+            calls++;
+            throw new System.Runtime.InteropServices.COMException("Failed to open the process handle", unchecked((int)0x80131505));
+        };
+        Expect(retry.Open(first, unavailable) == null && retry.Pending == first, "UIA timeout is recoverable");
+        now = 999;
+        Expect(retry.Open(first, unavailable) == null && calls == 1, "No immediate retry");
+        now = 1000;
+        retry.Open(first, unavailable);
+        now = 2999;
+        retry.Open(first, unavailable);
+        Expect(calls == 2, "Retry delay increases");
+        var connected = new object();
+        Expect(retry.Open(second, () => connected) == connected && retry.Pending == null, "Other window connects immediately");
+        retry.Open(first, unavailable);
+        now += 1000;
+        Expect(retry.Open(first, () => connected) == connected && retry.Pending == null, "Reconnect after timeout");
+        Expect(!PreviewLaunch.SupportedFramework(460797) && PreviewLaunch.SupportedFramework(460798)
+            && PreviewLaunch.SupportedFramework(460805) && PreviewLaunch.SupportedFramework(461308)
+            && PreviewLaunch.SupportedFramework(461808) && PreviewLaunch.SupportedFramework(461814)
+            && PreviewLaunch.SupportedFramework(528040)
+            && PreviewLaunch.SupportedFramework(533320), "Framework 4.7 minimum");
         Expect(!ConfiguratorWindow.ShouldAttach(null, null), "Wait for an active Configurator");
         Expect(ConfiguratorWindow.ShouldAttach(null, first), "Automatically attach to the active Configurator");
         Expect(!ConfiguratorWindow.ShouldAttach(first, null), "Keep the session when a foreign window receives focus");

@@ -6,8 +6,13 @@ using Microsoft.Win32;
 
 static class PreviewLaunch
 {
+    internal static bool SupportedFramework(int release) { return release >= 460798; }
+
     public static void Run(string[] args, string directory)
     {
+        object release = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full", "Release", null);
+        if (release is int && !SupportedFramework((int)release))
+            throw new PlatformNotSupportedException("Установите .NET Framework 4.7 или более поздней версии и запустите BSL Live Review снова.");
         int designerPid = 0;
         if (args.Length > 3 || (args.Length > 0 && (!int.TryParse(args[0], out designerPid) || designerPid < 0)))
             throw new ArgumentException("Укажите PID Конфигуратора, путь к java.exe и при необходимости путь к JSON-профилю.");

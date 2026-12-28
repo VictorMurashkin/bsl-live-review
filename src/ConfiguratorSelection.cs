@@ -81,6 +81,51 @@ sealed class ConfiguratorWindow
     }
 }
 
+sealed class DesignerConnection
+{
+    readonly Func<long> now;
+    int delay;
+    long retryAt;
+    internal ConfiguratorWindow Pending { get; private set; }
+
+    internal DesignerConnection(Func<long> now) { this.now = now; }
+
+    internal void Reset()
+    {
+        Pending = null;
+        delay = 0;
+        retryAt = 0;
+    }
+
+    internal T Open<T>(ConfiguratorWindow target, Func<T> open) where T : class
+    {
+        if (ConfiguratorWindow.ShouldAttach(Pending, target)) Reset();
+        if (now() < retryAt) return null;
+        try
+        {
+            T result = open();
+            if (result == null) throw new System.Windows.Automation.ElementNotAvailableException();
+            Reset();
+            return result;
+        }
+        catch (System.Windows.Automation.ElementNotAvailableException e) { Failed(target, e); }
+        catch (COMException e) { Failed(target, e); }
+        catch (UnauthorizedAccessException e) { Failed(target, e); }
+        catch (TimeoutException e) { Failed(target, e); }
+        return null;
+    }
+
+    void Failed(ConfiguratorWindow target, Exception error)
+    {
+        Pending = target;
+        delay = delay == 0 ? 1000 : Math.Min(10000, delay * 2);
+        retryAt = now() + delay;
+        LivePreview.Log("UI Automation attach pid=" + target.Pid + " hwnd=" + target.Handle +
+            " platform=" + target.Version + " " + error.GetType().Name + " HRESULT=0x" +
+            error.HResult.ToString("X8") + " retryMs=" + delay);
+    }
+}
+
 sealed class PreviewSession : ApplicationContext
 {
     [DllImport("user32.dll")]
@@ -117,6 +162,7 @@ sealed class PreviewSession : ApplicationContext
     bool canRetry;
     Task preparation;
     bool followForeground;
+    readonly DesignerConnection connection = new DesignerConnection(() => Stopwatch.GetTimestamp() / (Stopwatch.Frequency / 1000));
     DiagnosticsWindow diagnostics;
     Rectangle? diagnosticsPlacement;
     bool adjustingDiagnostics;
@@ -184,18 +230,26 @@ sealed class PreviewSession : ApplicationContext
         PrepareJar();
         tray.Show();
         requests.Start();
-        if (!followForeground) return Attach(target);
+        if (!followForeground) return Attach(target) || connection.Pending != null;
         FollowActiveDesigner();
         return true;
     }
 
     void FollowActiveDesigner()
     {
-        if (!followForeground) return;
+        var pending = connection.Pending;
+        if (pending != null && !IsWindow(pending.Handle)) connection.Reset();
+        if (!followForeground)
+        {
+            if (connection.Pending != null) Attach(connection.Pending);
+            return;
+        }
         IntPtr foreground = GetForegroundWindow();
-        if (current != null && current.Handle == foreground) return;
+        if (current != null && current.Handle == foreground && connection.Pending == null) return;
         var active = ConfiguratorWindow.FromWindow(foreground);
-        if (ConfiguratorWindow.ShouldAttach(current, active) && GetForegroundWindow() == foreground)
+        if (active == null) return;
+        if (ConfiguratorWindow.ShouldAttach(connection.Pending, active)) connection.Reset();
+        if ((connection.Pending != null || ConfiguratorWindow.ShouldAttach(current, active)) && GetForegroundWindow() == foreground)
             Attach(active);
     }
     void PrepareJar()
@@ -224,10 +278,10 @@ sealed class PreviewSession : ApplicationContext
     void UpdateStatus()
     {
         bool preparationFailed = preparation.IsFaulted;
-        string message = stopReason ?? (preview != null ? preview.StartupStatus
+        string message = connection.Pending != null ? "Нет доступа к окну Конфигуратора. Повторяем подключение…" : stopReason ?? (preview != null ? preview.StartupStatus
             : preparationFailed ? PreparationError(preparation.Exception.GetBaseException())
             : preparation.IsCompleted ? "Ожидаем активное окно Конфигуратора." : PreparingMessage);
-        bool canRetryNow = canRetry || preparationFailed;
+        bool canRetryNow = connection.Pending != null || canRetry || preparationFailed;
         tray.UpdateStatus(message, canRetryNow, preview != null || diagnosticsShown, diagnosticsShown);
         UpdateDiagnostics();
     }
@@ -388,7 +442,9 @@ sealed class PreviewSession : ApplicationContext
 
     void Retry()
     {
-        if (current != null && IsWindow(current.Handle) && Attach(current)) return;
+        var target = connection.Pending ?? current;
+        connection.Reset();
+        if (target != null && IsWindow(target.Handle) && (Attach(target) || connection.Pending != null)) return;
         ClosePreview();
         PrepareJar();
         FollowActiveDesigner();
@@ -498,13 +554,15 @@ sealed class PreviewSession : ApplicationContext
     bool Attach(ConfiguratorWindow target)
     {
         if (!IsWindow(target.Handle)) return false;
+        var root = connection.Open(target, () => System.Windows.Automation.AutomationElement.FromHandle(target.Handle));
+        if (root == null) return false;
         if (preparation.IsFaulted) PrepareJar();
         LivePreview next;
         try
         {
             LoadDiagnosticSettings();
             var parameters = diagnosticSettings == null ? null : diagnosticSettings.ToServerParameters(diagnosticCatalog);
-            next = new LivePreview(target, java, configuration, preparation, fonts, parameters);
+            next = new LivePreview(target, java, configuration, preparation, fonts, parameters, root);
             if (diagnosticSettings != null)
                 foreach (var code in DiagnosticRuleCatalog.LocalQueries.Keys)
                     if (!diagnosticSettings.IsEnabled(diagnosticCatalog.Rules[code])) next.DisabledQueryRules.Add(code);

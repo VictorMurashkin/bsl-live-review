@@ -4,7 +4,7 @@
 
 [![Версия](https://img.shields.io/github/v/release/VictorMurashkin/bsl-live-review)](https://github.com/VictorMurashkin/bsl-live-review/releases/latest) ![Скачивания файлов](https://img.shields.io/github/downloads/VictorMurashkin/bsl-live-review/total) ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-blue) ![Проверено](https://img.shields.io/badge/1С-8.3.27%20%7C%208.5.1%20%7C%208.5.4-orange) [![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**[Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.36/BslLiveReview-0.1.36-windows-x64.msi)** · **[Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.36/BslLiveReview-0.1.36-portable-windows-x64.zip)** · [Руководство пользователя](docs/USER-GUIDE.md)
+**[Скачать MSI](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.37/BslLiveReview-0.1.37-windows-x64.msi)** · **[Скачать Portable ZIP](https://github.com/VictorMurashkin/bsl-live-review/releases/download/v0.1.37/BslLiveReview-0.1.37-portable-windows-x64.zip)** · [Руководство пользователя](docs/USER-GUIDE.md)
 
 ![Подсказка с пояснением к замечанию в редакторе Конфигуратора](docs/images/designer-diagnostics.jpg)
 
@@ -26,7 +26,9 @@
 
 Если вы работаете с несколькими базами, просто переключайтесь между окнами Конфигуратора. Программа сама выберет активное окно.
 
-Для запуска нужны Windows 10 или 11 x64, .NET Framework 4.8 или 4.8.1 и Конфигуратор 1С x64. Java и анализатор уже входят в поставку.
+Для запуска нужны Windows 10 (версия 1703 или новее) или Windows 11 x64, .NET Framework 4.7 или новее и Конфигуратор 1С x64. Java и анализатор уже входят в поставку.
+
+**Совместимость с .NET Framework 4.7.** Приложение и компонент MSI для выбора Java собраны под 4.7. Проверки выполнялись на 4.8.1. Установку и запуск на системах с 4.7, 4.7.1 и 4.7.2 пока не проверяли.
 
 ## Как проходит проверка
 

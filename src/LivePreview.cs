@@ -239,9 +239,14 @@ sealed class LivePreview : Form
 
     public LivePreview(ConfiguratorWindow target, string java, string configuration, Task jarPreparation,
         PreviewFonts fonts = null, Dictionary<string, object> diagnosticParameters = null)
+        : this(target, java, configuration, jarPreparation, fonts, diagnosticParameters,
+            AutomationElement.FromHandle(target.Handle)) { }
+
+    internal LivePreview(ConfiguratorWindow target, string java, string configuration, Task jarPreparation,
+        PreviewFonts fonts, Dictionary<string, object> diagnosticParameters, AutomationElement root)
     {
         designer = target.Handle;
-        root = AutomationElement.FromHandle(designer);
+        this.root = root;
         string directory = AppDomain.CurrentDomain.BaseDirectory;
         this.jarPreparation = jarPreparation;
         FormBorderStyle = FormBorderStyle.None;

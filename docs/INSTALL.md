@@ -1,12 +1,14 @@
 # Установка BSL Live Review
 
-Версия `0.1.36` для Windows x64.
+Версия `0.1.37` для Windows x64.
 
-Нужны Windows 10 или 11 x64, .NET Framework 4.8 или 4.8.1 и штатный Конфигуратор 1С x64. Для запуска из папки выберите [Portable ZIP](PORTABLE.md). [Требования .NET Framework](https://learn.microsoft.com/ru-ru/dotnet/framework/get-started/system-requirements)
+Нужны Windows 10 (версия 1703 или новее) или Windows 11 x64, .NET Framework 4.7 или новее и штатный Конфигуратор 1С x64. Для запуска из папки выберите [Portable ZIP](PORTABLE.md). [Требования .NET Framework](https://learn.microsoft.com/ru-ru/dotnet/framework/get-started/system-requirements)
+
+**Совместимость с .NET Framework 4.7.** Приложение и компонент MSI для выбора Java собраны под 4.7. Проверки выполнялись на 4.8.1. Установку и запуск на системах с 4.7, 4.7.1 и 4.7.2 пока не проверяли.
 
 ## Первая установка
 
-1. Откройте `BslLiveReview-0.1.36-windows-x64.msi`. Утилита устанавливается для текущего пользователя в `%LOCALAPPDATA%\BSL Live Review`.
+1. Откройте `BslLiveReview-0.1.37-windows-x64.msi`. Утилита устанавливается для текущего пользователя в `%LOCALAPPDATA%\BSL Live Review`.
 2. Запустите **BSL Live Review** из меню «Пуск».
 3. Откройте модуль в Конфигураторе. Утилита подключится автоматически. Состояние проверки видно в меню значка рядом с часами.
 
@@ -31,7 +33,7 @@
 При запуске загруженного MSI или EXE Windows может показать предупреждение SmartScreen, поскольку файлы поставляются без цифровой подписи. Сверьте источник загрузки и контрольную сумму MSI или ZIP. Скачайте одноимённый файл `.sha256` из того же выпуска и откройте его в Блокноте. В PowerShell из папки загрузок выполните команду для нужного файла.
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\BslLiveReview-0.1.36-windows-x64.msi'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\BslLiveReview-0.1.37-windows-x64.msi'
 ~~~
 
 Сравните значение в столбце `Hash` со строкой в файле `.sha256`. Для Portable используйте в команде имя ZIP. При несовпадении скачайте пакет заново со страницы выпуска.
